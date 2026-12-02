@@ -36,3 +36,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+#docs
+/.claude
+perxels-crm-feature.md
+ADMISSION SHEET 2026 - DATA ANALYSIS.xlsx

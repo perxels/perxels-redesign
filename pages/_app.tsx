@@ -6,12 +6,26 @@ import 'slick-carousel/slick/slick.css'
 import 'slick-carousel/slick/slick-theme.css'
 import '../styles/globals.css'
 import '../styles/datepicker.css'
+import '../styles/sales.css'
 import { Provider } from 'react-redux'
 import { store } from '../state/store'
+import dynamic from 'next/dynamic'
 import Head from 'next/head'
+import { useRouter } from 'next/router'
 import Script from 'next/script'
 
+// The Sales CRM's store and shell load only on /sales routes, and stay mounted
+// across its pages so data is read from storage once, not on every navigation.
+// Client-only: its data lives in the browser, so the server has nothing to render,
+// and server-rendering it raced the chunk load and broke hydration under Turbopack.
+const SalesRoot = dynamic(() => import('../features/sales/Shell').then((m) => m.SalesRoot), {
+  ssr: false,
+  loading: () => <div aria-busy="true" style={{ minHeight: '100dvh' }} />,
+})
+
 export default function App({ Component, pageProps }: AppProps) {
+  const { pathname } = useRouter()
+  const isSales = pathname === '/sales' || pathname.startsWith('/sales/')
   return (
     <Provider store={store}>
       <Head>
@@ -33,9 +47,15 @@ export default function App({ Component, pageProps }: AppProps) {
           content="https://res.cloudinary.com/dmwfd0zhh/image/upload/v1599151361/perxels/Main%20Images/perxels_v7pzod.png"
         />
 
+        {/* /sales lets people pinch-zoom (WCAG 1.4.4); its inputs are 16px on phones,
+            so iOS has no focus zoom for maximum-scale to suppress there. */}
         <meta
           name="viewport"
-          content="width=device-width, initial-scale=1, maximum-scale=1"
+          content={
+            isSales
+              ? 'width=device-width, initial-scale=1'
+              : 'width=device-width, initial-scale=1, maximum-scale=1'
+          }
         />
 
         <title key="title">Perxels - Design School</title>
@@ -134,7 +154,13 @@ export default function App({ Component, pageProps }: AppProps) {
       />
 
       <ChakraProvider theme={theme}>
-        <Component {...pageProps} />
+        {isSales ? (
+          <SalesRoot>
+            <Component {...pageProps} />
+          </SalesRoot>
+        ) : (
+          <Component {...pageProps} />
+        )}
       </ChakraProvider>
     </Provider>
   )

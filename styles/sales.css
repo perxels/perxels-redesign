@@ -1,0 +1,312 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: brand (ink #171717 and paper #F5F5F5 kept from the user; Perxels purple #34296B for actions, place and selection; green, red, amber and blue for meaning only) · redesign: full · scope: app
+ * canvas: oklch(98.5% 0 0) · surface: white hairline cards, no shadows · accent: #34296B Perxels purple on buttons, logo, nav and the main series; success green, destructive red, warning amber, info blue · display: Geist · body: Geist
+ * nav: white sidebar, purple pill on the open section, lavender on the open page, a sheet under 60rem; sticky top bar with breadcrumb, lead search, follow-ups due · signature: the journey rail, purple steps behind and teal on the current one · states: loading, empty, error, full
+ * axes: light/grotesk-sans/neutral+two-hue · posture: restrained · surface: absolute · motion: surfaces rise once on mount, measures grow from zero, changed figures swap in, counts pop, controls press · data: live from Supabase · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: E, every screen opens on figure cards; the journey ledger and the attention list carry the Overview's argument */
+/* Hallmark · waive 74 · neutral 900 and 100 pinned by the user in chat · the Perxels Sales palette was named as #171717 and #F5F5F5 */
+/* Hallmark · waive 7b · white cards on a near-white canvas · the user's references set hairline white cards on a light ground */
+/* Hallmark · dismissed 70 · "Received this month" in leads/payments is a caption under a revenue figure, not a success message */
+/* Hallmark · answered F3 · every page head carries the text-balance utility in the shell, so balance lives in the markup, not a CSS head rule */
+
+/*
+ * Scoped Tailwind for the /sales app only. The rest of perxels.com runs on
+ * Chakra, whose reset and globals.css are unlayered; layered Tailwind output
+ * would lose to them (`* { padding: 0 }` beats every `p-*`). So utilities are
+ * emitted unlayered, preflight is skipped (Chakra's reset already does that job),
+ * and base rules apply only while a [data-sales-app] root is on the page.
+ */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" source(none);
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@source "../features/sales";
+@source "../components/ui";
+@source "../pages/sales";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  /* --font-geist-sans is set by next/font in SalesRoot ("Geist", "Geist Fallback"). */
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-hot: var(--hot);
+  --color-hot-soft: var(--hot-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-canvas: var(--canvas);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-tint: var(--brand-tint);
+  --shadow-card: var(--elevation-card);
+  --shadow-lift: var(--elevation-lift);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Declared at :root (not on the app root) because dialogs and menus portal to <body>. */
+:root {
+  /* Ink and paper are the two greys the user pinned (#171717, #F5F5F5); the canvas sits
+     one step lighter so white cards read as surfaces without a shadow. */
+  --canvas: oklch(0.985 0 0);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.205 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.205 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.205 0 0);
+  /* Perxels purple (#34296B) is the action colour: primary buttons, the logo, where you are
+     and what is selected, and the series a chart argues from. Hover and pressed states are
+     the same purple at reduced opacity, never a second hue. */
+  --brand: #34296b;
+  --brand-foreground: oklch(0.985 0 0);
+  --brand-soft: oklch(0.962 0.016 286);
+  --brand-tint: oklch(0.86 0.06 286);
+  --primary: var(--brand);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.52 0 0);
+  --accent: oklch(0.962 0.016 286);
+  --accent-foreground: oklch(0.205 0 0);
+  /* One meaning per hue, everywhere: success is a gain or a finished step (enrolled, verified,
+     a rise in something good); destructive is a loss (lost leads, overdue, rejected, a fall
+     in something good); warning is waiting on someone (pending, due today, idle spend); info
+     is neutral news; hot is only the hot temperature. Each strong value is text-safe
+     (>= 4.5:1) on its own soft tint. */
+  --success: oklch(0.51 0.12 166);
+  --success-soft: oklch(0.955 0.05 166);
+  --warning: oklch(0.53 0.13 68);
+  --warning-soft: oklch(0.966 0.065 92);
+  --destructive: oklch(0.54 0.2 25);
+  --destructive-soft: oklch(0.956 0.03 20);
+  --hot: oklch(0.54 0.17 45);
+  --hot-soft: oklch(0.956 0.045 60);
+  --info: oklch(0.51 0.15 250);
+  --info-soft: oklch(0.955 0.03 245);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.65 0 0);
+  --ring: var(--brand);
+  --chart-1: var(--brand);
+  --chart-2: var(--success);
+  --chart-3: var(--destructive);
+  /* Context series and empty tracks lean toward the brand hue so a chart reads as one family. */
+  --chart-4: oklch(0.885 0.03 286);
+  --chart-5: oklch(0.957 0.008 286);
+  /* 8px controls, ~11px cards: the reference dashboard's corners. */
+  --radius: 0.5rem;
+  --sidebar: oklch(1 0 0);
+  --sidebar-foreground: oklch(0.205 0 0);
+  --sidebar-primary: var(--brand);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.962 0.016 286);
+  --sidebar-accent-foreground: var(--brand);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: var(--brand);
+  /* Surfaces sit flat on hairlines; only floating layers (menus, tooltips) lift. */
+  --elevation-card: none;
+  --elevation-lift: 0 1px 2px oklch(0 0 0 / 0.04), 0 8px 24px -12px oklch(0 0 0 / 0.12);
+  --ease-out-soft: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-short: 180ms;
+  --dur-medium: 420ms;
+  --dur-long: 700ms;
+}
+
+html:has([data-sales-app]),
+body:has([data-sales-app]) {
+  overflow-x: clip;
+}
+
+body:has([data-sales-app]) {
+  background: var(--canvas);
+  color: var(--foreground);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* Thin scrollbars tinted toward the brand, so a wide table scrolls without a grey OS bar. */
+html:has([data-sales-app]),
+html:where(:has([data-sales-app])) * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--chart-4) transparent;
+}
+
+/* Specificity (0,0,1): above Chakra's `*` reset, below every utility class. */
+html:where(:has([data-sales-app])) *,
+html:where(:has([data-sales-app])) *::before,
+html:where(:has([data-sales-app])) *::after {
+  border-color: var(--border);
+  outline-color: color-mix(in oklab, var(--ring) 50%, transparent);
+  font-family: var(--font-sans);
+}
+
+/* Preflight is skipped, so lists keep the browser's markers unless cleared here. */
+html:where(:has([data-sales-app])) :is(ul, ol) {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* Chakra's theme paints headings and links brand purple; inside the app they inherit. */
+html:where(:has([data-sales-app])) :is(h1, h2, h3, h4, h5, h6, a) {
+  color: inherit;
+  font-weight: inherit;
+}
+
+html:where(:has([data-sales-app])) :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+html:where(:has([data-sales-app])) ::selection {
+  background: color-mix(in oklab, var(--brand) 18%, transparent);
+  color: var(--foreground);
+}
+
+/* A table outside any card takes the card surface itself, so it never sits raw on the canvas
+   and its sticky first column (painted with --background) matches what is behind it. Tables
+   inside a Section are already on a card and stay flat. */
+[data-sales-app] [data-slot="table-container"]:not(section *) {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elevation-card);
+}
+
+/* Motion is state arriving: a surface rises in once when its data mounts, and a measure
+   grows from zero to its value. Transform and opacity only; --i staggers siblings. */
+@keyframes sales-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes sales-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes sales-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+.sales-rise {
+  animation: sales-rise var(--dur-medium) var(--ease-out-soft) both;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+.sales-grow-y {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: sales-grow-y var(--dur-long) var(--ease-out-soft) both;
+  animation-delay: calc(var(--i, 0) * 40ms + 120ms);
+}
+.sales-grow-x {
+  transform-origin: 0 50%;
+  animation: sales-grow-x var(--dur-long) var(--ease-out-soft) both;
+  animation-delay: calc(var(--i, 0) * 40ms + 120ms);
+}
+
+/* A figure keyed on its value replays this when a filter changes it, so the change is seen. */
+@keyframes sales-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.sales-swap {
+  animation: sales-swap var(--dur-short) var(--ease-out-soft) both;
+}
+
+/* Counts that ask for action (nav badges, the bell) arrive with a small overshoot. */
+@keyframes sales-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+.sales-pop {
+  animation: sales-pop var(--dur-medium) cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  animation-delay: 300ms;
+}
+
+/* Loading placeholders sweep instead of blinking; the sweep moves a pseudo-element, never layout. */
+@keyframes sales-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* A card that is itself a link rises toward the pointer and settles when pressed. */
+.sales-lift {
+  transition:
+    transform var(--dur-short) var(--ease-out-soft),
+    box-shadow var(--dur-short) var(--ease-out-soft),
+    border-color var(--dur-short) var(--ease-out-soft);
+}
+@media (hover: hover) {
+  .sales-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--elevation-lift);
+    border-color: var(--brand-tint);
+  }
+}
+.sales-lift:active {
+  transform: translateY(0) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:where(:has([data-sales-app])) *,
+  html:where(:has([data-sales-app])) *::before,
+  html:where(:has([data-sales-app])) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    /* Staggered entries would otherwise sit at opacity 0 for their delay. */
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
