@@ -1,79 +1,30 @@
 import Link from 'next/link'
-import { useMemo, useState, type FormEvent } from 'react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Field, FieldLabel } from '@/components/ui/field'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
 import { day, money, num } from '@/features/sales/format'
 import { ListTable } from '@/features/sales/ListTable'
 import { EmptyState, FigureRow, PaymentStatusBadge, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
+import { usePeriod } from '@/features/sales/period'
 import { useQueryState } from '@/features/sales/use-query-state'
-import { can } from '@/lib/sales/access'
-import { ERROR_TEXT, reviewPayment } from '@/lib/sales/actions'
-import { canSeeLead, monthOf, outstandingBalances, scopedRevenue, sum } from '@/lib/sales/selectors'
+import { canSeeLead, inRange, outstandingBalances, scopedRevenue, sum } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
-import { LABELS, type Payment } from '@/lib/sales/types'
-
-function RejectDialog({ payment, onClose }: { payment: Payment; onClose: () => void }) {
-  const { run } = useSales()
-  const [reason, setReason] = useState('')
-  const [error, setError] = useState('')
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    if (!reason.trim()) {
-      setError('Say why, so whoever recorded it can follow up with the student.')
-      return
-    }
-    const r = run((d, ctx) => reviewPayment(d, ctx, payment.id, 'rejected', reason))
-    if (r.ok) onClose()
-    else setError(ERROR_TEXT[r.code])
-  }
-  return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent>
-        <form onSubmit={submit} noValidate className="flex flex-col gap-6">
-          <DialogHeader>
-            <DialogTitle>{`Reject ${money(payment.amount)}, reference ${payment.reference}`}</DialogTitle>
-            <DialogDescription>It stays on record as rejected and never counts as revenue.</DialogDescription>
-          </DialogHeader>
-          <Field data-invalid={!!error}>
-            <FieldLabel htmlFor="reject-reason">Reason</FieldLabel>
-            <Textarea id="reject-reason" rows={3} placeholder="Transfer not found on the statement" value={reason} onChange={(e) => setReason(e.target.value)} aria-invalid={!!error} />
-          </Field>
-          {error && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="destructive">
-              Reject the payment
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
+import { LABELS } from '@/lib/sales/types'
 
 function Payments() {
-  const { ix, data, run } = useSales()
+  const { ix, data } = useSales()
   const viewer = useViewer()
   const scope = useScope()
   const names = useNames()
-  const [tab, setTab] = useQueryState('tab', 'verify')
+  const { label: periodLabel } = usePeriod('period')
+  // Old links may still say tab=verify, from before payments counted on recording; they open on all.
+  const [tabParam, setTab] = useQueryState('tab', 'all')
+  const tab = tabParam === 'balances' || tabParam === 'split' ? tabParam : 'all'
   const [splitParam, setSplit] = useQueryState('split', 'course')
   // Old shared links may still say split=cohort, which is gone; they open on course.
   const split = splitParam === 'branch' ? 'branch' : 'course'
-  const [rejecting, setRejecting] = useState<Payment | null>(null)
-  const verifier = can(viewer.role, 'verify_payment')
 
   const v = useMemo(() => {
     const inScope = data.payments.filter((p) => {
@@ -81,7 +32,7 @@ function Payments() {
       if (!lead || !canSeeLead(viewer, lead)) return false
       if (scope.branchId && lead.branchId !== scope.branchId) return false
       if (scope.courseId && lead.courseId !== scope.courseId) return false
-      return !scope.period || monthOf(p.paidOn) === scope.period
+      return !scope.period || inRange(p.paidOn, scope.period)
     })
     const verified = scopedRevenue(ix, viewer, scope)
     const leads = data.leads.filter((l) => canSeeLead(viewer, l) && (!scope.branchId || l.branchId === scope.branchId) && (!scope.courseId || l.courseId === scope.courseId))
@@ -93,25 +44,23 @@ function Payments() {
     }
     return {
       all: inScope.sort((a, b) => b.paidOn.localeCompare(a.paidOn)),
-      pending: inScope.filter((p) => p.status === 'pending').sort((a, b) => a.recordedAt.localeCompare(b.recordedAt)),
       revenue: sum(verified.map((p) => p.amount)),
       balances: outstandingBalances(ix, leads),
       split: Array.from(groups, ([key, amount]) => ({ key, amount })).sort((a, b) => b.amount - a.amount),
     }
   }, [ix, data, viewer, scope, split, names])
 
-  const list = tab === 'verify' ? v.pending : v.all
+  const list = v.all
 
   return (
     <AppShell
       section="payments"
       title="Payments"
-      description="Slot fees, school fees and instalments. Only verified payments count as revenue."
+      description="Slot fees, school fees and instalments. A payment counts as revenue as soon as it is recorded."
       toolbar={
         <div className="flex flex-col gap-3">
           <ScopeBar />
           <ToggleGroup type="single" variant="outline" value={tab} onValueChange={(x) => x && setTab(x)} aria-label="View" className="flex-wrap">
-            <ToggleGroupItem value="verify" className="tabular-nums">{`To verify ${v.pending.length}`}</ToggleGroupItem>
             <ToggleGroupItem value="all">All payments</ToggleGroupItem>
             <ToggleGroupItem value="balances" className="tabular-nums">{`Balances owed ${v.balances.length}`}</ToggleGroupItem>
             <ToggleGroupItem value="split">Revenue split</ToggleGroupItem>
@@ -121,17 +70,17 @@ function Payments() {
     >
       <FigureRow
         figures={[
-          { label: 'Verified revenue', value: money(v.revenue), note: scope.period ? 'Received this month' : 'All time' },
-          { label: 'Waiting for verification', value: money(sum(v.pending.map((p) => p.amount))), note: `${num(v.pending.length)} payments` },
+          { label: 'Revenue', value: money(v.revenue), note: scope.period ? `Received ${periodLabel}` : 'All time' },
+          { label: 'Payments', value: num(v.all.length), note: scope.period ? `Recorded for ${periodLabel}` : 'All time' },
           { label: 'Balances owed', value: money(sum(v.balances.map((b) => b.balance))), note: `${num(v.balances.length)} students part paid` },
         ]}
       />
 
-      {(tab === 'verify' || tab === 'all') &&
+      {tab === 'all' &&
         (list.length === 0 ? (
           <EmptyState
-            title={tab === 'verify' ? 'Nothing waits for verification' : 'No payments in this view'}
-            description="Payments are recorded from a lead's profile, then checked here against the bank statement."
+            title="No payments in this view"
+            description="Payments are recorded from a lead's profile or a WhatsApp group."
             action={
               <Button asChild variant="outline">
                 <Link href="/sales/leads">Go to leads</Link>
@@ -140,7 +89,7 @@ function Payments() {
           />
         ) : (
           <ListTable
-            label={tab === 'verify' ? 'Payments to verify' : 'Payments'}
+            label="Payments"
             rows={list.slice(0, 200)}
             rowKey={(p) => p.id}
             columns={[
@@ -175,25 +124,6 @@ function Payments() {
                   </>
                 ),
               },
-              ...(tab === 'verify' && verifier
-                ? [
-                    {
-                      header: 'Actions',
-                      hideHeader: true,
-                      card: 'footer' as const,
-                      cell: (p: Payment) => (
-                        <>
-                          <Button type="button" size="sm" variant="ghost" onClick={() => setRejecting(p)}>
-                            Reject
-                          </Button>
-                          <Button type="button" size="sm" variant="outline" onClick={() => run((d, ctx) => reviewPayment(d, ctx, p.id, 'verified', ''))}>
-                            Verify
-                          </Button>
-                        </>
-                      ),
-                    },
-                  ]
-                : []),
             ]}
           />
         ))}
@@ -227,7 +157,7 @@ function Payments() {
 
       {tab === 'split' && (
         <Section
-          title="Verified revenue by group"
+          title="Revenue by group"
           action={
             <ToggleGroup type="single" variant="outline" value={split} onValueChange={(x) => x && setSplit(x)} aria-label="Split by">
               <ToggleGroupItem value="course">Course</ToggleGroupItem>
@@ -236,13 +166,13 @@ function Payments() {
           }
         >
           {v.split.length === 0 ? (
-            <EmptyState title="No verified revenue in this view" description="Verified payments are grouped here once finance checks them." />
+            <EmptyState title="No revenue in this view" description="Payments are grouped here as soon as they are recorded." />
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>{split === 'branch' ? 'Branch' : 'Course'}</TableHead>
-                  <TableHead className="text-right">Verified revenue</TableHead>
+                  <TableHead className="text-right">Revenue</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -257,7 +187,6 @@ function Payments() {
           )}
         </Section>
       )}
-      {rejecting && <RejectDialog payment={rejecting} onClose={() => setRejecting(null)} />}
     </AppShell>
   )
 }

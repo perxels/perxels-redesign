@@ -1,4 +1,5 @@
 import {
+  ArrowLeftIcon,
   BellIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
@@ -21,19 +22,19 @@ import Head from 'next/head'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import {
+  createContext,
+  Fragment,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ComponentType,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from 'react'
-import {
-  Alert,
-  AlertAction,
-  AlertDescription,
-  AlertTitle,
-} from '@/components/ui/alert'
+import { toast } from 'sonner'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
@@ -77,6 +78,7 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import Logo from '@/components/Logo'
 import { cn } from '@/lib/utils'
@@ -84,10 +86,12 @@ import { canSee, type Section } from '@/lib/sales/access'
 import { ERROR_TEXT } from '@/lib/sales/actions'
 import { attentionFor, firstCallStatus, memberRows, schoolFeeWatch, slotFeeWatch, teamHealth, type AttentionItem } from '@/lib/sales/attention'
 import { untouchedLeads, visibleFollowUps } from '@/lib/sales/selectors'
+import { continueTrail, crumb, sameTrail, type Crumb } from '@/lib/sales/trail'
 import { SalesStoreProvider, useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, type Role } from '@/lib/sales/types'
 import { ChangePasswordDialog } from './ChangePassword'
 import { initials, todayOn } from './format'
+import { FollowUpReminders } from './reminders'
 import { useNow } from './use-now'
 import { useQueryState } from './use-query-state'
 
@@ -95,8 +99,11 @@ const geist = Geist({ subsets: ['latin'], variable: '--font-geist-sans' })
 
 /** Mounted once in _app for every /sales route, so data survives page changes. */
 export function SalesRoot({ children }: { children: ReactNode }) {
+  const [trail, setTrail] = useState<Crumb[]>([])
+  const trailValue = useMemo(() => ({ trail, setTrail }), [trail])
   return (
     <SalesStoreProvider>
+      <SaveErrorToast />
       {/* The family goes on :root, not the app div: dialogs and menus portal to <body>. */}
       <style jsx global>{`
         :root {
@@ -108,7 +115,8 @@ export function SalesRoot({ children }: { children: ReactNode }) {
           data-sales-app=""
           className="min-h-dvh bg-canvas font-sans text-foreground antialiased"
         >
-          {children}
+          <TrailContext.Provider value={trailValue}>{children}</TrailContext.Provider>
+          <Toaster position="top-right" closeButton />
         </div>
       </TooltipProvider>
     </SalesStoreProvider>
@@ -209,6 +217,68 @@ export function homeFor(role: Role): string {
   return '/sales/overview'
 }
 
+// Breadcrumb -------------------------------------------------------------------------
+
+export interface ParentCrumb {
+  label: string
+  href: string
+}
+
+/** Pages the sidebar or account menu open directly: their breadcrumb always shows where they sit. */
+const TOP_LEVEL = new Set([
+  ...AREAS.flatMap((a) => a.pages.map((p) => p.href)),
+  '/sales/settings',
+  '/sales/settings/team',
+])
+
+/** The last page's breadcrumb, kept above the pages so the next one can continue it. */
+const TrailContext = createContext<{ trail: Crumb[]; setTrail: Dispatch<SetStateAction<Crumb[]>> } | null>(null)
+
+/**
+ * The breadcrumb for the page being shown (see lib/sales/trail), and the crumb its back link
+ * returns to. Sidebar pages show where they sit: an area's first page is the area itself, its
+ * other pages sit under it. `parents` replaces where a page sits for a fresh load whose path
+ * alone puts it in the wrong place.
+ */
+function useTrail(title: string, parents: ParentCrumb[] | undefined): { trail: Crumb[]; back: Crumb | null } {
+  const router = useRouter()
+  const viewer = useViewer()
+  const shared = useContext(TrailContext)
+  const { pathname } = router
+  const area = areaOf(pathname)
+  const visible = area ? visiblePages(viewer.role, area) : []
+  const areaCrumbs = area && visible[0] ? [crumb(area.label, visible[0].href)] : []
+  const topLevel = TOP_LEVEL.has(pathname)
+
+  let label = title
+  let home: Crumb[] | null = null
+  let fallback: Crumb[] = []
+  if (topLevel) {
+    const page = area?.pages.find((p) => p.href === pathname)
+    if (area && page === area.pages[0]) {
+      home = []
+      label = area.label
+    } else {
+      home = areaCrumbs
+      if (page) label = page.label
+    }
+  } else if (parents) {
+    fallback = parents.map((p) => crumb(p.label, p.href))
+  } else {
+    const list = visible.find((p) => p.href === currentPage(visible, pathname))
+    fallback = list && list !== visible[0] ? [...areaCrumbs, crumb(list.label, list.href)] : areaCrumbs
+  }
+  const trail = continueTrail(shared?.trail ?? [], crumb(label, router.asPath), home, fallback)
+
+  // No dependency list: the trail is cheap to compare, and an unchanged one keeps the old state, so nothing re-renders.
+  useEffect(() => {
+    shared?.setTrail((prev) => (sameTrail(prev, trail) ? prev : trail))
+  })
+  // Sidebar pages need no way back; every other page returns to the crumb before it.
+  const back = !topLevel && trail.length > 1 ? trail[trail.length - 2] : null
+  return { trail, back }
+}
+
 interface Badge {
   n: number
   /** Money or a person is at risk now: the badge turns red instead of amber. */
@@ -230,13 +300,11 @@ function useWaiting(): Waiting {
   const today = todayOn()
   return useMemo(() => {
     const due = visibleFollowUps(ix, viewer).filter((f) => !f.doneAt && f.dueOn <= today).length
-    const pending = canSee(viewer.role, 'payments') ? ix.data.payments.filter((p) => p.status === 'pending').length : 0
     // New leads nobody has called: red once any has waited past the first-call window.
     const uncalled = untouchedLeads(ix, viewer)
     const badges: Record<string, Badge> = {
       '/sales/leads': { n: uncalled.length, critical: uncalled.some((l) => firstCallStatus(l.createdAt, now).level === 'late') },
       '/sales/telemarketing/follow-ups': { n: due },
-      '/sales/leads/payments': { n: pending },
     }
     if (canSee(viewer.role, 'whatsapp')) {
       const slot = slotFeeWatch(memberRows(ix, viewer, now)).filter((r) => r.slot.kind === 'overdue').length
@@ -437,6 +505,25 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
   )
 }
 
+/**
+ * A save the server refused after the screen already showed it (saves run in the background),
+ * or a failed refresh. A toast rather than a banner, so it shows wherever the page is scrolled;
+ * it stays until closed, because the screen has already been put back to the saved data.
+ */
+function SaveErrorToast() {
+  const { saveError, dismissSaveError } = useSales()
+  useEffect(() => {
+    if (!saveError) return
+    toast.error(saveError === 'load_failed' ? 'Could not fetch the latest changes' : 'Your last change was not saved', {
+      id: 'save-error',
+      description: ERROR_TEXT[saveError],
+      duration: Infinity,
+      onDismiss: dismissSaveError,
+    })
+  }, [saveError, dismissSaveError])
+  return null
+}
+
 // Guard --------------------------------------------------------------------------
 
 function ShellSkeleton() {
@@ -532,6 +619,8 @@ interface ShellProps {
   actions?: ReactNode
   /** Sits under the title row: scope filters, tabs. */
   toolbar?: ReactNode
+  /** Breadcrumb before the title when the page is loaded fresh and its path alone puts it in the wrong place. */
+  parents?: ParentCrumb[]
   children: ReactNode
 }
 
@@ -590,11 +679,10 @@ function LeadSearch({
   )
 }
 
-function TopBar({ title, due }: { title: string; due: number }) {
+function TopBar({ trail, due }: { trail: Crumb[]; due: number }) {
   const router = useRouter()
   const viewer = useViewer()
-  const area = areaOf(router.pathname)
-  const areaHome = area ? visiblePages(viewer.role, area)[0]?.href : undefined
+  const self = trail[trail.length - 1]
   const canSearch = canSee(viewer.role, 'leads')
   // Phones have no room for the search box beside the title, so it opens over the bar.
   const [searching, setSearching] = useState(false)
@@ -623,23 +711,28 @@ function TopBar({ title, due }: { title: string; due: number }) {
       <Separator orientation="vertical" className="h-5!" />
       <nav aria-label="Breadcrumb" className="min-w-0">
         <ol className="flex min-w-0 items-center gap-1.5 text-sm">
-          {area && areaHome && area.label !== title && (
-            <>
-              <li className="hidden shrink-0 md:block">
-                <Link
-                  href={areaHome}
-                  className="text-muted-foreground transition-colors duration-(--dur-short) hover:text-foreground"
-                >
-                  {area.label}
-                </Link>
+          {trail.slice(0, -1).map((c, i) => (
+            <Fragment key={`${i}-${c.key}`}>
+              <li className="hidden max-w-48 min-w-0 md:block" title={c.label}>
+                {/* An area whose only page for this role is the current one would link to itself. */}
+                {c.key === self.key ? (
+                  <span className="block truncate text-muted-foreground">{c.label}</span>
+                ) : (
+                  <Link
+                    href={c.href}
+                    className="block truncate text-muted-foreground transition-colors duration-(--dur-short) hover:text-foreground"
+                  >
+                    {c.label}
+                  </Link>
+                )}
               </li>
               <li className="hidden shrink-0 md:block" aria-hidden="true">
                 <ChevronRightIcon className="size-3.5 text-muted-foreground" />
               </li>
-            </>
-          )}
+            </Fragment>
+          ))}
           <li aria-current="page" className="truncate font-medium">
-            {title}
+            {self.label}
           </li>
         </ol>
       </nav>
@@ -762,11 +855,12 @@ export function AppShell({
   description,
   actions,
   toolbar,
+  parents,
   children,
 }: ShellProps) {
-  const { saveError, dismissSaveError } = useSales()
   const viewer = useViewer()
   const waiting = useWaiting()
+  const { trail, back } = useTrail(title, parents)
   const allowed = canSee(viewer.role, section)
 
   return (
@@ -775,30 +869,26 @@ export function AppShell({
         <title>{`${title} · Perxels Sales`}</title>
         <meta name="robots" content="noindex" />
       </Head>
+      <FollowUpReminders />
       <AppSidebar badges={waiting.badges} />
       <SidebarInset className="min-w-0 bg-canvas">
-        <TopBar title={title} due={waiting.due} />
+        <TopBar trail={trail} due={waiting.due} />
         <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-6 p-4 md:p-6">
-          {saveError && (
-            <Alert variant="destructive" role="alert">
-              <AlertTitle>
-                {saveError === 'load_failed'
-                  ? 'Could not fetch the latest changes'
-                  : 'Your last change was not saved'}
-              </AlertTitle>
-              <AlertDescription>{ERROR_TEXT[saveError]}</AlertDescription>
-              <AlertAction>
-                <Button type="button" size="sm" variant="outline" onClick={dismissSaveError}>
-                  Dismiss
-                </Button>
-              </AlertAction>
-            </Alert>
-          )}
           {allowed && <AttentionStrip items={waiting.items} />}
           {allowed ? (
             <>
               {/* Title and actions share a row; with actions present, filters take the row below. */}
               <div className="flex flex-col gap-4">
+                {/* The breadcrumb's parent, so phones (which hide the breadcrumb) can go back where they came from too. */}
+                {back && (
+                  <Link
+                    href={back.href}
+                    className="-my-1 inline-flex w-fit items-center gap-1.5 py-1 text-sm text-muted-foreground transition-colors duration-(--dur-short) hover:text-foreground"
+                  >
+                    <ArrowLeftIcon className="size-4" aria-hidden="true" />
+                    {back.label}
+                  </Link>
+                )}
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div className="flex min-w-0 flex-col gap-1">
                     <h1 className="text-2xl font-semibold tracking-tight text-balance">

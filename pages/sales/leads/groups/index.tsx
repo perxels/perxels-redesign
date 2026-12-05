@@ -22,7 +22,7 @@ import {
   type MemberRow,
   type SchoolRow,
 } from '@/lib/sales/attention'
-import { whatsappLink } from '@/lib/sales/phone'
+import { ContactLink } from '@/features/sales/ContactLink'
 import { sum } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import type { Lead, WhatsappGroup } from '@/lib/sales/types'
@@ -32,9 +32,9 @@ const LeadCell = ({ lead, sub }: { lead: Lead; sub?: string }) => (
     <Link className="font-medium underline-offset-4 hover:underline" href={`/sales/leads/${lead.id}`}>
       {lead.name}
     </Link>
-    <a className="block text-sm text-muted-foreground tabular-nums underline-offset-4 hover:underline" href={whatsappLink(lead.phone)} target="_blank" rel="noreferrer">
+    <ContactLink channel="whatsapp" phone={lead.phone} contact={{ leadId: lead.id }} className="block text-sm text-muted-foreground tabular-nums underline-offset-4 hover:underline">
       {sub ?? lead.phone}
-    </a>
+    </ContactLink>
   </>
 )
 

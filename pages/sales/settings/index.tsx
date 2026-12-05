@@ -3,7 +3,9 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { AppShell, signedIn } from '@/features/sales/Shell'
-import { Section } from '@/features/sales/parts'
+import { MoneyInput, Section } from '@/features/sales/parts'
+import { saved } from '@/features/sales/feedback'
+import { num } from '@/features/sales/format'
 import { ERROR_TEXT, saveBranch, saveCourse } from '@/lib/sales/actions'
 import { useSales } from '@/lib/sales/store'
 import type { Course } from '@/lib/sales/types'
@@ -18,20 +20,21 @@ const toFee = (s: string): number | null | 'bad' => {
 function CourseRow({ course }: { course: Course | null }) {
   const { run } = useSales()
   const [name, setName] = useState(course?.name ?? '')
-  const [slot, setSlot] = useState(course?.slotFee?.toString() ?? '')
-  const [school, setSchool] = useState(course?.schoolFee?.toString() ?? '')
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [slot, setSlot] = useState(course?.slotFee == null ? '' : num(course.slotFee))
+  const [school, setSchool] = useState(course?.schoolFee == null ? '' : num(course.schoolFee))
+  const [error, setError] = useState('')
   const id = course?.id ?? 'new'
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const slotFee = toFee(slot)
     const schoolFee = toFee(school)
     if (slotFee === 'bad' || schoolFee === 'bad') {
-      setMsg({ ok: false, text: 'Fees are whole naira, for example 200000.' })
+      setError('Fees are whole naira, for example 200,000.')
       return
     }
     const r = run((d, ctx) => saveCourse(d, ctx, { id: course?.id ?? null, name, slotFee, schoolFee }))
-    setMsg(r.ok ? { ok: true, text: course ? 'Saved.' : 'Course added.' } : { ok: false, text: ERROR_TEXT[r.code] })
+    setError(r.ok ? '' : ERROR_TEXT[r.code])
+    if (r.ok) saved(course ? `Changes to ${name.trim()} saved` : `${name.trim()} added`)
     if (r.ok && !course) {
       setName('')
       setSlot('')
@@ -46,16 +49,16 @@ function CourseRow({ course }: { course: Course | null }) {
       </Field>
       <Field>
         <FieldLabel htmlFor={`c-${id}-slot`}>Slot fee</FieldLabel>
-        <Input id={`c-${id}-slot`} inputMode="numeric" placeholder="Not set" value={slot} onChange={(e) => setSlot(e.target.value)} />
+        <MoneyInput id={`c-${id}-slot`} placeholder="Not set" value={slot} onValueChange={setSlot} />
       </Field>
       <Field>
         <FieldLabel htmlFor={`c-${id}-school`}>Full school fee</FieldLabel>
-        <Input id={`c-${id}-school`} inputMode="numeric" placeholder="Not set" value={school} onChange={(e) => setSchool(e.target.value)} />
+        <MoneyInput id={`c-${id}-school`} placeholder="Not set" value={school} onValueChange={setSchool} />
       </Field>
       <Button type="submit" variant="outline">
         {course ? 'Save' : 'Add'}
       </Button>
-      {msg && <p className={`text-sm lg:col-span-4 ${msg.ok ? 'text-muted-foreground' : 'text-destructive'}`} role="status">{msg.text}</p>}
+      {error && <p className="text-sm text-destructive lg:col-span-4" role="alert">{error}</p>}
     </form>
   )
 }
@@ -63,11 +66,12 @@ function CourseRow({ course }: { course: Course | null }) {
 function BranchRow({ id, initial }: { id: string | null; initial: string }) {
   const { run } = useSales()
   const [name, setName] = useState(initial)
-  const [msg, setMsg] = useState('')
+  const [error, setError] = useState('')
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const r = run((d, ctx) => saveBranch(d, ctx, { id, name }))
-    setMsg(r.ok ? (id ? 'Saved.' : 'Branch added.') : ERROR_TEXT[r.code])
+    setError(r.ok ? '' : ERROR_TEXT[r.code])
+    if (r.ok) saved(id ? `Changes to ${name.trim()} saved` : `${name.trim()} branch added`)
     if (r.ok && !id) setName('')
   }
   return (
@@ -79,7 +83,7 @@ function BranchRow({ id, initial }: { id: string | null; initial: string }) {
       <Button type="submit" variant="outline">
         {id ? 'Save' : 'Add'}
       </Button>
-      {msg && <p className="text-sm text-muted-foreground" role="status">{msg}</p>}
+      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
     </form>
   )
 }

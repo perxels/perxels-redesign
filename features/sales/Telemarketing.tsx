@@ -1,20 +1,20 @@
-import { format, parseISO, startOfWeek } from 'date-fns'
+import { format, parseISO } from 'date-fns'
 import { ActivityIcon, BanknoteIcon, GraduationCapIcon, PhoneCallIcon, PhoneIcon, SirenIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useMemo } from 'react'
 import { Badge } from '@/components/ui/badge'
-import { Field, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import { ListTable } from './ListTable'
 import { AppShell } from './Shell'
 import { useNow } from './use-now'
-import { dayShort, dayTime, monthLabel, num, outcomeText, pct, todayOn } from '@/features/sales/format'
+import { dayShort, dayTime, num, outcomeText, pct, todayOn } from '@/features/sales/format'
 import { EmptyState, FigureRow, FilterSelect, Meter, Section, useNames, type Figure } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
+import { PeriodFilter, usePeriod } from '@/features/sales/period'
 import { FIRST_CALL_HOURS, HEALTH_WINDOW_DAYS, teamHealth, type HealthLevel, type TelemarketerHealth } from '@/lib/sales/attention'
+import { FLAG_TEXT, TAP_BEFORE_MS, TOO_FAST_MS, callChecksByStaff, type CallFlag, type StaffCallCheck } from '@/lib/sales/checks'
 import {
   addDays,
   canSeeLead,
@@ -23,7 +23,6 @@ import {
   inRange,
   isConnected,
   localDay,
-  monthRange,
   previousRange,
   ratio,
   staffPerformance,
@@ -33,52 +32,6 @@ import {
 } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { CALL_OUTCOMES, LABELS, type Call } from '@/lib/sales/types'
-
-function months(n: number) {
-  const now = new Date()
-  return Array.from({ length: n }, (_, i) => new Date(now.getFullYear(), now.getMonth() - i, 15).toISOString().slice(0, 7))
-}
-
-const PRESETS = [
-  { value: 'today', label: 'Today' },
-  { value: 'yesterday', label: 'Yesterday' },
-  { value: '7d', label: 'Last 7 days' },
-  { value: 'week', label: 'This week' },
-  { value: '30d', label: 'Last 30 days' },
-  { value: 'month', label: 'This month' },
-  { value: 'day', label: 'A particular day' },
-  { value: 'custom', label: 'Between two dates' },
-]
-
-const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v)
-
-/** The `range` param as dates; month values are "m:yyyy-mm". Unreadable input falls back to all time. */
-function resolveRange(key: string, on: string, from: string, to: string, today: string): { range: DayRange | null; label: string } {
-  switch (key) {
-    case 'today':
-      return { range: { from: today, to: today }, label: 'today' }
-    case 'yesterday': {
-      const y = addDays(today, -1)
-      return { range: { from: y, to: y }, label: 'yesterday' }
-    }
-    case '7d':
-      return { range: { from: addDays(today, -6), to: today }, label: 'the last 7 days' }
-    case '30d':
-      return { range: { from: addDays(today, -29), to: today }, label: 'the last 30 days' }
-    case 'week':
-      return { range: { from: format(startOfWeek(parseISO(today), { weekStartsOn: 1 }), 'yyyy-MM-dd'), to: today }, label: 'this week' }
-    case 'month':
-      return { range: { from: `${today.slice(0, 7)}-01`, to: today }, label: 'this month' }
-    case 'day':
-      return isDay(on) ? { range: { from: on, to: on }, label: dayShort(on) } : { range: { from: today, to: today }, label: 'today' }
-    case 'custom':
-      if (isDay(from) && isDay(to) && from <= to) return { range: { from, to }, label: `${dayShort(from)} to ${dayShort(to)}` }
-      return { range: { from: addDays(today, -6), to: today }, label: 'the last 7 days' }
-    default:
-      if (key.startsWith('m:') && /^\d{4}-\d{2}$/.test(key.slice(2))) return { range: monthRange(key.slice(2)), label: monthLabel(key.slice(2)) }
-      return { range: null, label: 'all time' }
-  }
-}
 
 const HEALTH_STYLE: Record<HealthLevel, { label: string; badge: string; row: string }> = {
   critical: { label: 'Needs help now', badge: 'bg-destructive-soft text-destructive', row: 'bg-destructive-soft/50 hover:bg-destructive-soft/70' },
@@ -97,6 +50,7 @@ function HealthBadge({ level }: { level: HealthLevel }) {
 function totals(rows: StaffPerformance[]) {
   return {
     calls: sum(rows.map((r) => r.calls)),
+    eventCalls: sum(rows.map((r) => r.eventCalls)),
     connected: sum(rows.map((r) => r.connected)),
     slot: sum(rows.map((r) => r.slotFees)),
     school: sum(rows.map((r) => r.schoolFees)),
@@ -113,14 +67,10 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
   const names = useNames()
   const nowMs = useNow()
   const today = todayOn()
-  const [rangeKey] = useQueryState('range', view === 'team' ? '7d' : 'all')
-  const [on, setOn] = useQueryState('on', '')
-  const [from, setFrom] = useQueryState('from', '')
-  const [to, setTo] = useQueryState('to', '')
+  const { range, label } = usePeriod('range', view === 'team' ? '7d' : 'all')
   const [whoParam] = useQueryState('who', 'all')
   const [by] = useQueryState('by', 'all')
   const [outcome] = useQueryState('outcome', 'all')
-  const { range, label } = resolveRange(rangeKey, on, from, to, today)
   const seller = viewer.role === 'sales'
   // A telemarketer only ever sees their own figures.
   const who = seller ? viewer.id : whoParam
@@ -142,6 +92,8 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
       person,
       daily: person ? dailyActivity(ix, person.staff.id, daysRange) : [],
       daysRange,
+      // Admins only: they load everyone's taps. Telemarketers are not shown checks on themselves.
+      checks: seller ? null : callChecksByStaff(ix.callChecks, [...ix.data.calls, ...ix.data.eventCalls], (at) => inRange(localDay(at), range)),
     }
   }, [ix, range, today, seller, viewer, nowMs, who])
 
@@ -207,39 +159,8 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
       title={title}
       description={view === 'team' ? `Calls, connections and the fees they turn into, for ${label}.` : 'Every call logged, newest first.'}
       toolbar={
-        <div className="flex flex-wrap items-end gap-3">
-          <FilterSelect
-            label="Period"
-            param="range"
-            fallback={view === 'team' ? '7d' : 'all'}
-            allLabel="All time"
-            options={[...PRESETS, ...months(6).map((m) => ({ value: `m:${m}`, label: monthLabel(m) }))]}
-          />
-          {rangeKey === 'day' && (
-            <Field className="w-auto">
-              <FieldLabel htmlFor="range-on" className="sr-only">
-                Day
-              </FieldLabel>
-              <Input id="range-on" type="date" max={today} value={isDay(on) ? on : today} onChange={(e) => setOn(e.target.value)} className="bg-card" />
-            </Field>
-          )}
-          {rangeKey === 'custom' && (
-            <>
-              <Field className="w-auto">
-                <FieldLabel htmlFor="range-from" className="sr-only">
-                  From
-                </FieldLabel>
-                <Input id="range-from" type="date" max={today} value={isDay(from) ? from : addDays(today, -6)} onChange={(e) => setFrom(e.target.value)} className="bg-card" />
-              </Field>
-              <span className="pb-2 text-sm text-muted-foreground">to</span>
-              <Field className="w-auto">
-                <FieldLabel htmlFor="range-to" className="sr-only">
-                  To
-                </FieldLabel>
-                <Input id="range-to" type="date" max={today} value={isDay(to) ? to : today} onChange={(e) => setTo(e.target.value)} className="bg-card" />
-              </Field>
-            </>
-          )}
+        <div className="flex flex-wrap items-center gap-2">
+          <PeriodFilter param="range" fallback={view === 'team' ? '7d' : 'all'} />
           {view === 'team' && !seller && (
             <FilterSelect
               label="Telemarketer"
@@ -266,7 +187,7 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
             {v.person ? (
               <PersonDetail health={personHealth} daily={v.daily} daysRange={v.daysRange} />
             ) : (
-              <TeamTable team={v.team} healthOf={v.healthOf} seller={seller} />
+              <TeamTable team={v.team} healthOf={v.healthOf} seller={seller} checks={v.checks} since={ix.callChecks.since} />
             )}
           </>
         )
@@ -295,7 +216,12 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
                 ),
               },
               { header: 'Outcome', cell: (c) => outcomeText(c) },
-              ...(!seller ? [{ header: 'Caller', cell: (c: Call) => names.staff(c.by) }] : []),
+              ...(!seller
+                ? [
+                    { header: 'Caller', cell: (c: Call) => names.staff(c.by) },
+                    { header: 'Check', cell: (c: Call) => <CallCheckCell call={c} since={ix.callChecks.since} flags={ix.callChecks.flags.get(c.id)} /> },
+                  ]
+                : []),
               { header: 'Note', card: 'wide', className: 'max-w-96 whitespace-normal text-muted-foreground', cell: (c) => c.note || <span className="text-muted-foreground">No note</span> },
             ]}
           />
@@ -305,7 +231,46 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
   )
 }
 
-function TeamTable({ team, healthOf, seller }: { team: StaffPerformance[]; healthOf: Map<string, TelemarketerHealth>; seller: boolean }) {
+const CHECKS_NOTE = `Call checks compare each logged call with taps on the CRM's Call or WhatsApp links for that person, up to ${TAP_BEFORE_MS / 3_600_000} hours before. They flag calls with no tap, and calls logged under ${TOO_FAST_MS / 1000} seconds after the previous one. A flag is a question to ask, not proof: a tap shows the link was opened, not that anyone answered.`
+
+function CallCheckCell({ call, since, flags }: { call: Call; since: string | null; flags: CallFlag[] | undefined }) {
+  if (!since || call.at < since) return <span className="text-sm text-muted-foreground">Before checks began</span>
+  if (!flags) return <span className="text-sm text-muted-foreground">Tap recorded</span>
+  return (
+    <ul className="flex flex-col gap-0.5 text-sm text-warning">
+      {flags.map((f) => (
+        <li key={f}>{FLAG_TEXT[f]}</li>
+      ))}
+    </ul>
+  )
+}
+
+function ChecksCell({ check, since }: { check: StaffCallCheck | undefined; since: string | null }) {
+  if (!since) return <span className="text-sm text-muted-foreground">Starts with the first tap</span>
+  if (!check || check.checked === 0) return <span className="text-sm text-muted-foreground">No calls to check</span>
+  if (check.noTap === 0 && check.tooFast === 0) return <span className="text-sm text-success">{`All ${num(check.checked)} backed by a tap`}</span>
+  return (
+    <ul className="flex flex-col gap-0.5 text-sm text-warning">
+      {check.noTap > 0 && <li>{`${num(check.noTap)} of ${num(check.checked)} with no tap`}</li>}
+      {check.tooFast > 0 && <li>{`${num(check.tooFast)} logged seconds apart`}</li>}
+    </ul>
+  )
+}
+
+function TeamTable({
+  team,
+  healthOf,
+  seller,
+  checks,
+  since,
+}: {
+  team: StaffPerformance[]
+  healthOf: Map<string, TelemarketerHealth>
+  seller: boolean
+  /** Null for telemarketers, who do not see checks. */
+  checks: Map<string, StaffCallCheck> | null
+  since: string | null
+}) {
   const router = useRouter()
   const t = totals(team)
   const rank = (r: StaffPerformance) => ({ critical: 0, warning: 1, good: 2 })[healthOf.get(r.staff.id)?.level ?? 'good']
@@ -317,7 +282,7 @@ function TeamTable({ team, healthOf, seller }: { team: StaffPerformance[]; healt
       description={
         seller
           ? 'A slot fee counts once, on the day the first one was verified.'
-          : `Health looks at the last ${HEALTH_WINDOW_DAYS} days whatever the period: new leads left uncalled past ${FIRST_CALL_HOURS} hours, calls against the team's middle figure, unpaid group members past the deadline, school fees due before a class starts, and overdue follow-ups. Select a name for their day-by-day view.`
+          : `Health looks at the last ${HEALTH_WINDOW_DAYS} days whatever the period: new leads left uncalled past ${FIRST_CALL_HOURS} hours, calls against the team's middle figure, unpaid group members past the deadline, school fees due before a class starts, and overdue follow-ups. ${CHECKS_NOTE} Select a name for their day-by-day view.`
       }
     >
       <Table>
@@ -328,9 +293,11 @@ function TeamTable({ team, healthOf, seller }: { team: StaffPerformance[]; healt
             <TableHead className="text-right">Leads held</TableHead>
             <TableHead className="text-right">Calls</TableHead>
             <TableHead className="text-right">Reached</TableHead>
+            <TableHead className="text-right">Event calls</TableHead>
             <TableHead className="text-right">Slot fees</TableHead>
             <TableHead className="text-right">School fees</TableHead>
             <TableHead className="text-right">Follow-ups on time</TableHead>
+            {checks && <TableHead>Call checks</TableHead>}
             <TableHead>Last call</TableHead>
           </TableRow>
         </TableHeader>
@@ -373,6 +340,7 @@ function TeamTable({ team, healthOf, seller }: { team: StaffPerformance[]; healt
                 <TableCell className="text-right tabular-nums">
                   {num(r.connected)} <span className="text-muted-foreground">{pct(ratio(r.connected, r.calls), 0)}</span>
                 </TableCell>
+                <TableCell className="text-right tabular-nums">{num(r.eventCalls)}</TableCell>
                 <TableCell className="text-right font-semibold tabular-nums">{num(r.slotFees)}</TableCell>
                 <TableCell className="text-right tabular-nums">{num(r.schoolFees)}</TableCell>
                 <TableCell className="text-right tabular-nums">
@@ -384,6 +352,11 @@ function TeamTable({ team, healthOf, seller }: { team: StaffPerformance[]; healt
                     </>
                   )}
                 </TableCell>
+                {checks && (
+                  <TableCell className="max-w-56 whitespace-normal">
+                    <ChecksCell check={checks.get(r.staff.id)} since={since} />
+                  </TableCell>
+                )}
                 <TableCell className="text-sm text-muted-foreground tabular-nums">{r.lastCallAt ? dayTime(r.lastCallAt) : 'Never'}</TableCell>
               </TableRow>
             )
@@ -395,9 +368,11 @@ function TeamTable({ team, healthOf, seller }: { team: StaffPerformance[]; healt
               <TableCell />
               <TableCell className="text-right tabular-nums">{num(t.calls)}</TableCell>
               <TableCell className="text-right tabular-nums">{pct(ratio(t.connected, t.calls), 0)}</TableCell>
+              <TableCell className="text-right tabular-nums">{num(t.eventCalls)}</TableCell>
               <TableCell className="text-right tabular-nums">{num(t.slot)}</TableCell>
               <TableCell className="text-right tabular-nums">{num(t.school)}</TableCell>
               <TableCell />
+              {checks && <TableCell />}
               <TableCell />
             </TableRow>
           )}

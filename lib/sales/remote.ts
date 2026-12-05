@@ -7,13 +7,26 @@ import type { CrmData } from './types'
 // row writes, and `push` sends them. Table columns are the snake_case of the
 // TypeScript fields (supabase/migrations/*_sales_crm.sql), nested values are jsonb.
 
-export type Collection = keyof CrmData
+/** Loaded through database functions, never written: see crm_attendee_leads in the migrations. */
+type FromFunctions = 'attendeeLeads' | 'attendeePayments'
+/**
+ * Tables loaded here but never saved by `diff`: sent emails are written by the send API with
+ * the secret key, and taps go straight to the database (SalesStore.recordContact).
+ */
+type WrittenElsewhere = 'eventEmails' | 'contactTaps'
+
+export type Collection = Exclude<keyof CrmData, FromFunctions | WrittenElsewhere>
 
 interface TableSpec {
   table: string
   /** Load order; the screens rely on it (activity oldest first, audit newest first). */
   order: string
   ascending: boolean
+}
+
+const READ_ONLY_TABLES: Record<WrittenElsewhere, TableSpec> = {
+  eventEmails: { table: 'event_emails', order: 'sent_at', ascending: true },
+  contactTaps: { table: 'contact_taps', order: 'at', ascending: true },
 }
 
 const TABLES: Record<Collection, TableSpec> = {
@@ -28,11 +41,13 @@ const TABLES: Record<Collection, TableSpec> = {
   payments: { table: 'payments', order: 'recorded_at', ascending: true },
   expenses: { table: 'expenses', order: 'recorded_at', ascending: true },
   registrations: { table: 'registrations', order: 'registered_at', ascending: true },
+  eventCalls: { table: 'event_calls', order: 'at', ascending: true },
   activities: { table: 'activities', order: 'at', ascending: true },
   audit: { table: 'audit', order: 'at', ascending: false },
   groups: { table: 'whatsapp_groups', order: 'created_at', ascending: true },
   groupMembers: { table: 'group_members', order: 'joined_at', ascending: true },
   staffDays: { table: 'staff_days', order: 'day', ascending: true },
+  emailTemplates: { table: 'email_templates', order: 'created_at', ascending: true },
 }
 
 /** Parents before children, so foreign keys hold while inserting; deletes run in reverse. */
@@ -48,11 +63,13 @@ const WRITE_ORDER: readonly Collection[] = [
   'payments',
   'expenses',
   'registrations',
+  'eventCalls',
   'groups',
   'groupMembers',
   'activities',
   'audit',
   'staffDays',
+  'emailTemplates',
 ]
 
 // PostgREST's default row cap per response; larger tables are read in pages.
@@ -89,14 +106,22 @@ export function fromRow(row: Fields): Fields {
 // Loading ----------------------------------------------------------------------------
 
 async function fetchTable(client: SupabaseClient, spec: TableSpec): Promise<Fields[] | PostgrestError> {
+  return fetchPages((from, to) =>
+    client.from(spec.table).select('*').order(spec.order, { ascending: spec.ascending }).order('id').range(from, to),
+  )
+}
+
+/** A set-returning database function, read in pages like a table (PostgREST caps it the same way). */
+async function fetchFunction(client: SupabaseClient, fn: string): Promise<Fields[] | PostgrestError> {
+  return fetchPages((from, to) => client.rpc(fn).select('*').order('id').range(from, to))
+}
+
+async function fetchPages(
+  request: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: PostgrestError | null }>,
+): Promise<Fields[] | PostgrestError> {
   const rows: Fields[] = []
   for (let from = 0; ; from += PAGE) {
-    const { data, error } = await client
-      .from(spec.table)
-      .select('*')
-      .order(spec.order, { ascending: spec.ascending })
-      .order('id')
-      .range(from, from + PAGE - 1)
+    const { data, error } = await request(from, from + PAGE - 1)
     if (error) return error
     const page: unknown[] = data ?? []
     for (const r of page) if (typeof r === 'object' && r !== null) rows.push(fromRow(fieldsOf(r)))
@@ -106,16 +131,21 @@ async function fetchTable(client: SupabaseClient, spec: TableSpec): Promise<Fiel
 
 /** Everything the signed-in user may see. Row-level security does the filtering. */
 export async function fetchAll(client: SupabaseClient): Promise<Result<CrmData>> {
-  const entries = await Promise.all(
-    WRITE_ORDER.map(async (c) => [c, await fetchTable(client, TABLES[c])] as const),
-  )
+  const entries = await Promise.all([
+    ...WRITE_ORDER.map(async (c) => [c, await fetchTable(client, TABLES[c])] as const),
+    (async () => ['eventEmails', await fetchTable(client, READ_ONLY_TABLES.eventEmails)] as const)(),
+    (async () => ['contactTaps', await fetchTable(client, READ_ONLY_TABLES.contactTaps)] as const)(),
+    (async () => ['attendeeLeads', await fetchFunction(client, 'crm_attendee_leads')] as const)(),
+    (async () => ['attendeePayments', await fetchFunction(client, 'crm_attendee_payments')] as const)(),
+  ])
   const data: Fields = {}
   for (const [c, rows] of entries) {
     if (!Array.isArray(rows)) return { ok: false, code: 'load_failed' }
     data[c] = rows
   }
   // The migration's columns, types and check constraints mirror CrmData field
-  // for field, so rows the database accepted already have these shapes.
+  // for field (the two functions' result columns too), so rows the database
+  // accepted already have these shapes.
   return { ok: true, value: data as unknown as CrmData }
 }
 
@@ -163,6 +193,7 @@ export function diff(prev: CrmData, next: CrmData): Op[] {
 /** Database refusals as the codes screens already explain. Constraint names come from the migration. */
 export function codeFor(error: PostgrestError): ErrorCode {
   const text = `${error.message} ${error.details ?? ''}`
+  if (error.code === 'P0001' && text.includes('email_templates_limit')) return 'template_limit'
   if (error.code === '23505') {
     if (text.includes('leads_phone_key')) return 'duplicate_lead'
     if (text.includes('payments_reference_uidx')) return 'duplicate_payment'
@@ -172,7 +203,7 @@ export function codeFor(error: PostgrestError): ErrorCode {
     return 'invalid'
   }
   if (error.code === '42501') return 'forbidden'
-  if (error.code === '23503') return 'not_found'
+  if (error.code === '23503') return text.includes('registrations_event_id_fkey') ? 'event_has_attendees' : 'not_found'
   if (error.code.startsWith('22') || error.code.startsWith('23')) return 'invalid'
   return 'save_failed'
 }

@@ -6,6 +6,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { ERROR_TEXT, MIN_PASSWORD, type Result } from '@/lib/sales/actions'
 import { useSales } from '@/lib/sales/store'
+import { saved } from './feedback'
 
 /** The signed-in person replaces their own password, such as the temporary one an admin gave them. */
 export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
@@ -25,6 +26,9 @@ export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
     const r = await changePassword(password)
     setBusy(false)
     setResult(r)
+    if (!r.ok) return
+    onClose()
+    saved('Password changed', { description: 'Use the new one next time you sign in.' })
   }
 
   return (
@@ -46,23 +50,21 @@ export function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
               <Input id="new-password-again" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} aria-invalid={touched && mismatch} aria-describedby="new-password-again-help" />
               <FieldDescription id="new-password-again-help">{touched && mismatch ? 'The two passwords differ.' : ' '}</FieldDescription>
             </Field>
-            {result && (
-              <Alert variant={result.ok ? 'default' : 'destructive'} role={result.ok ? 'status' : 'alert'}>
+            {result && !result.ok && (
+              <Alert variant="destructive" role="alert">
                 <AlertDescription>
-                  {result.ok ? 'Password changed.' : result.code === 'invalid' ? 'Choose a password different from your current one.' : ERROR_TEXT[result.code]}
+                  {result.code === 'invalid' ? 'Choose a password different from your current one.' : ERROR_TEXT[result.code]}
                 </AlertDescription>
               </Alert>
             )}
           </FieldGroup>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
-              {result?.ok ? 'Done' : 'Cancel'}
+              Cancel
             </Button>
-            {!result?.ok && (
-              <Button type="submit" disabled={busy}>
-                {busy ? 'Saving…' : 'Change password'}
-              </Button>
-            )}
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Saving…' : 'Change password'}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

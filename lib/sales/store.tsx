@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ERROR_TEXT, MIN_PASSWORD, type Ctx, type ErrorCode, type NewStaff, type Result } from './actions'
-import { diff, fetchAll, push, type Op } from './remote'
+import { readEventEmail, type SendRequest } from './email'
+import { codeFor, diff, fetchAll, push, toRow, type Op } from './remote'
 import { buildIndex, type Index } from './selectors'
 import { salesClient, setRemember } from './supabase'
-import type { CrmData, Staff } from './types'
+import type { ContactChannel, ContactTap, CrmData, Staff } from './types'
 
 // The CRM lives in Supabase. The signed-in user's visible rows are loaded once
 // and kept in memory; `run` is still the single write path. It applies an action
@@ -24,11 +25,17 @@ export function emptyData(): CrmData {
     expenses: [],
     events: [],
     registrations: [],
+    eventCalls: [],
     activities: [],
     audit: [],
     groups: [],
     groupMembers: [],
     staffDays: [],
+    emailTemplates: [],
+    attendeeLeads: [],
+    attendeePayments: [],
+    eventEmails: [],
+    contactTaps: [],
   }
 }
 
@@ -50,6 +57,10 @@ interface Store {
   createStaff: (input: NewStaff) => Promise<Result>
   setStaffPassword: (staffId: string, password: string) => Promise<Result>
   changePassword: (password: string) => Promise<Result>
+  /** Sends through the API; on success the sent emails join the local data. `logged` false: sent, but the record was not saved. */
+  sendEventEmails: (input: SendRequest) => Promise<Result<{ sent: number; logged: boolean }>>
+  /** Records a tap on a Call or WhatsApp link. Resolves when the database has it, or with the reason it does not. */
+  recordContact: (channel: ContactChannel, target: { leadId: string } | { registrationId: string }) => Promise<Result>
 }
 
 const StoreContext = createContext<Store | null>(null)
@@ -315,6 +326,47 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
     return fail(error.code === 'weak_password' ? 'weak_password' : error.code === 'same_password' ? 'invalid' : 'save_failed')
   }, [])
 
+  const sendEventEmails = useCallback(
+    async (input: SendRequest): Promise<Result<{ sent: number; logged: boolean }>> => {
+      const r = await callApi('/api/sales/event-emails', 'POST', input, await token())
+      if (!r.ok) return r
+      const v = r.value
+      const rows = typeof v === 'object' && v !== null && 'emails' in v && Array.isArray(v.emails) ? v.emails.map(readEventEmail) : null
+      const logged = typeof v === 'object' && v !== null && 'logged' in v ? v.logged === true : false
+      if (!rows || rows.some((x) => x === null)) {
+        // The server said the emails went; only its reply is unreadable, so fetch the record instead of claiming failure.
+        refreshNow()
+        return { ok: true, value: { sent: input.registrationIds.length, logged } }
+      }
+      const emails = rows.flatMap((x) => (x ? [x] : []))
+      replace({ ...dataRef.current, eventEmails: [...dataRef.current.eventEmails, ...emails] })
+      return { ok: true, value: { sent: emails.length, logged } }
+    },
+    [replace, refreshNow],
+  )
+
+  const recordContact = useCallback(
+    async (channel: ContactChannel, target: { leadId: string } | { registrationId: string }): Promise<Result> => {
+      if (!userId) return fail('forbidden')
+      const tap: ContactTap = {
+        id: crypto.randomUUID(),
+        by: userId,
+        at: new Date().toISOString(),
+        channel,
+        leadId: 'leadId' in target ? target.leadId : null,
+        registrationId: 'registrationId' in target ? target.registrationId : null,
+      }
+      replace({ ...dataRef.current, contactTaps: [...dataRef.current.contactTaps, tap] })
+      // Straight to the database, outside the save queue: a pending save makes the browser ask
+      // before leaving, and following a tel: link can count as leaving the page.
+      const { error } = await salesClient().from('contact_taps').insert(toRow({ ...tap }))
+      if (!error) return ok
+      console.warn('A Call or WhatsApp tap was not recorded', error.code, error.message)
+      return fail(codeFor(error))
+    },
+    [userId, replace],
+  )
+
   const dismissSaveError = useCallback(() => setSaveError(null), [])
 
   const ix = useMemo(() => buildIndex(data), [data])
@@ -334,8 +386,10 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
       createStaff,
       setStaffPassword,
       changePassword,
+      sendEventEmails,
+      recordContact,
     }),
-    [status, data, ix, session, saveError, dismissSaveError, refreshNow, run, signIn, signOut, createStaff, setStaffPassword, changePassword],
+    [status, data, ix, session, saveError, dismissSaveError, refreshNow, run, signIn, signOut, createStaff, setStaffPassword, changePassword, sendEventEmails, recordContact],
   )
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>
 }

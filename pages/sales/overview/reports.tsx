@@ -7,7 +7,7 @@ import { AppShell, signedIn } from '@/features/sales/Shell'
 import { money, monthLabel, num, pct, thisMonth } from '@/features/sales/format'
 import { EmptyState, MonthColumns, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
-import { monthlyTrend, ratio, report, sum, type ReportDimension, type ReportRow } from '@/lib/sales/selectors'
+import { monthOf, monthlyTrend, ratio, report, sum, type ReportDimension, type ReportRow } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, type Source } from '@/lib/sales/types'
 
@@ -36,7 +36,7 @@ function Reports() {
   const dim = (DIMS.find((d) => d.value === dimParam)?.value ?? 'month') as ReportDimension
 
   const rows = useMemo(() => report(ix, viewer, scope, dim), [ix, viewer, scope, dim])
-  const trend = useMemo(() => monthlyTrend(ix, viewer, scope, scope.period ?? thisMonth(), 12), [ix, viewer, scope])
+  const trend = useMemo(() => monthlyTrend(ix, viewer, scope, scope.period ? monthOf(scope.period.to) : thisMonth(), 12), [ix, viewer, scope])
 
   const label = (r: ReportRow) => {
     switch (dim) {
@@ -81,7 +81,7 @@ function Reports() {
     const url = URL.createObjectURL(new Blob([`﻿${csv}`], { type: 'text/csv;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = `perxels-sales-by-${dim}${scope.period ? `-${scope.period}` : ''}.csv`
+    a.download = `perxels-sales-by-${dim}${scope.period ? `-${scope.period.from}-to-${scope.period.to}` : ''}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }

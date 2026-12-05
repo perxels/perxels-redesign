@@ -21,9 +21,11 @@ export type Capability =
   | 'import_leads'
   | 'assign_leads'
   | 'record_payment'
-  | 'verify_payment'
   | 'manage_marketing'
   | 'manage_events'
+  | 'manage_attendees'
+  | 'send_event_emails'
+  | 'manage_email_templates'
   | 'manage_groups'
   | 'manage_staff'
   | 'manage_settings'
@@ -42,19 +44,25 @@ const CAPABILITIES: Record<Role, readonly Capability[]> = {
     'import_leads',
     'assign_leads',
     'record_payment',
-    'verify_payment',
     'manage_marketing',
     'manage_events',
+    'manage_attendees',
+    'send_event_emails',
+    'manage_email_templates',
     'manage_groups',
     'manage_staff',
     'manage_settings',
     'view_audit',
   ],
   // Telemarketers set up the groups they invite leads into; the database allows the same roles.
-  sales: ['record_payment', 'manage_groups'],
-  branch_manager: ['import_leads', 'assign_leads', 'record_payment', 'manage_events', 'manage_groups'],
-  marketing: ['import_leads', 'manage_marketing', 'manage_events'],
-  finance: ['record_payment', 'verify_payment'],
+  // Attendees (registering, importing sign-up and attendance sheets, calls, fixes) are worked by
+  // everyone who sees the events section; the database allows the same roles.
+  // Masterclass emails go out through pages/api/sales/event-emails.ts, which allows the same
+  // two roles; templates are admin-only there and in the database.
+  sales: ['record_payment', 'manage_groups', 'manage_attendees', 'send_event_emails'],
+  branch_manager: ['import_leads', 'assign_leads', 'record_payment', 'manage_events', 'manage_attendees', 'manage_groups'],
+  marketing: ['import_leads', 'manage_marketing', 'manage_events', 'manage_attendees'],
+  finance: ['record_payment'],
 }
 
 export const canSee = (role: Role, section: Section) => SECTIONS[role].includes(section)

@@ -1,11 +1,22 @@
 import { differenceInCalendarDays, format, parseISO } from 'date-fns'
-import { LABELS, type Call } from '@/lib/sales/types'
+import { LABELS, type Call, type FollowUp } from '@/lib/sales/types'
 
 const naira = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 })
 const count = new Intl.NumberFormat('en-NG')
 
 export const money = (n: number) => naira.format(n)
 export const num = (n: number) => count.format(n)
+
+/**
+ * A typed amount with its thousands grouped: "10000" → "10,000". Anything that is not a plain
+ * whole amount ("10000.50", letters) comes back as typed, so the form's own check flags it
+ * instead of the digits silently running together. Works on the string, so no size limit.
+ */
+export function groupDigits(raw: string) {
+  if (!/^[\d,\s₦]*$/.test(raw)) return raw
+  const digits = raw.replace(/\D/g, '').replace(/^0+(?=\d)/, '')
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
 
 /** Short money for chart labels: ₦1.2m, ₦640k. */
 export function moneyShort(n: number) {
@@ -33,6 +44,9 @@ export const dayShort = (iso: string) => format(parseISO(iso), 'd MMM')
 export const dayTime = (iso: string) => format(parseISO(iso), 'd MMM, HH:mm')
 export const monthLabel = (ym: string) => format(parseISO(`${ym}-01`), 'MMMM yyyy')
 export const monthShort = (ym: string) => format(parseISO(`${ym}-01`), 'MMM')
+
+/** dueLabel plus the time when one was set: "Today, 14:30". */
+export const dueText = (f: Pick<FollowUp, 'dueOn' | 'dueTime'>, today: string) => (f.dueTime ? `${dueLabel(f.dueOn, today)}, ${f.dueTime}` : dueLabel(f.dueOn, today))
 
 /** "Today", "Tomorrow", "3 days late", "in 5 days" for follow-up due dates. */
 export function dueLabel(dueOn: string, today: string) {

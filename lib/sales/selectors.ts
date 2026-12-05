@@ -5,15 +5,20 @@ import {
   type CrmData,
   type CrmEvent,
   type Course,
+  type EventCall,
+  type EventEmail,
   type FollowUp,
   type Lead,
   type LossReason,
   type Payment,
+  type Registration,
   type Source,
   type Stage,
   type Staff,
   type StaffDay,
 } from './types'
+import { checkCalls, type CallChecks } from './checks'
+import { byDue } from './reminders'
 
 // Every figure the screens show is derived here from records. Nothing is stored
 // pre-aggregated, so a rejected payment or a recovered lead changes every report at once.
@@ -34,10 +39,37 @@ export interface Index {
   /** Each lead's most recent call, if it has ever been called. */
   lastCallByLead: Map<string, Call>
   stageOf: (lead: Lead) => Stage
+  /** The lead an attendee is, by phone or email, including leads the viewer cannot open. */
+  linkOf: (contact: Pick<Registration, 'phone' | 'email'>) => AttendeeLink | null
+  /** Each attendee's most recent logged call. */
+  lastEventCall: Map<string, EventCall>
+  /** Logged calls against Call / WhatsApp taps; meaningful to admins, who load everyone's taps. */
+  callChecks: CallChecks
 }
 
+/** A lead as an attendee row needs it, whether or not the viewer can open the lead. */
+export interface LinkedLead {
+  id: string
+  /** The full lead when the viewer can open it; null for a colleague's lead. */
+  lead: Lead | null
+  assignedTo: string | null
+  stage: Stage
+  lost: boolean
+  source: Source
+  createdAt: string
+}
+
+export interface AttendeeLink {
+  lead: LinkedLead
+  by: 'phone' | 'email'
+  /** The phone matched this lead but the email matched a different one; someone should check. */
+  conflict: boolean
+}
+
+const emailKey = (email: string | null) => email?.trim().toLowerCase() || null
+
 /** Only verified payments count; pending and rejected ones never reach a total. */
-export function verifiedTotals(payments: Payment[]): Map<string, Paid> {
+export function verifiedTotals(payments: readonly Pick<Payment, 'status' | 'leadId' | 'kind' | 'amount' | 'paidOn'>[]): Map<string, Paid> {
   const out = new Map<string, Paid>()
   for (const p of payments) {
     if (p.status !== 'verified') continue
@@ -59,7 +91,7 @@ export function verifiedTotals(payments: Payment[]): Map<string, Paid> {
  * enrolment. "Enrolled" needs the course fee to be known; without it a paying
  * lead stays at "school fee" rather than being guessed complete.
  */
-export function deriveStage(lead: Lead, paid: Paid | undefined, course: Course | undefined): Stage {
+export function deriveStage(lead: Pick<Lead, 'manualStage'>, paid: Paid | undefined, course: Course | undefined): Stage {
   if (paid && paid.school > 0) {
     const fee = course?.schoolFee
     if (fee != null && paid.slot + paid.school >= fee) return 'enrolled'
@@ -79,6 +111,45 @@ export function buildIndex(data: CrmData): Index {
     const seen = lastCallByLead.get(c.leadId)
     if (!seen || c.at > seen.at) lastCallByLead.set(c.leadId, c)
   }
+  const lastEventCall = new Map<string, EventCall>()
+  for (const c of data.eventCalls) {
+    const seen = lastEventCall.get(c.registrationId)
+    if (!seen || c.at > seen.at) lastEventCall.set(c.registrationId, c)
+  }
+  const stageOf = (lead: Pick<Lead, 'id' | 'manualStage' | 'courseId'>, totals: Map<string, Paid>) =>
+    deriveStage(lead, totals.get(lead.id), lead.courseId ? courseById.get(lead.courseId) : undefined)
+
+  // Leads the viewer can open come first and win; the database's outlines fill in the rest.
+  const outlinePaid = verifiedTotals(data.attendeePayments.map((p) => ({ ...p, status: 'verified' as const })))
+  const linked: [LinkedLead, string, string | null][] = [
+    ...data.leads.map((l): [LinkedLead, string, string | null] => [
+      { id: l.id, lead: l, assignedTo: l.assignedTo, stage: stageOf(l, paid), lost: !!l.loss, source: l.source, createdAt: l.createdAt },
+      l.phone,
+      l.email,
+    ]),
+    ...data.attendeeLeads
+      .filter((a) => !leadById.has(a.id))
+      .map((a): [LinkedLead, string, string | null] => [
+        { id: a.id, lead: null, assignedTo: a.assignedTo, stage: stageOf(a, outlinePaid), lost: a.lost, source: a.source, createdAt: a.createdAt },
+        a.phone,
+        a.email,
+      ]),
+  ]
+  const byPhone = new Map<string, LinkedLead>()
+  const byEmail = new Map<string, LinkedLead>()
+  for (const [l, phone, rawEmail] of linked) {
+    const email = emailKey(rawEmail)
+    if (!byPhone.has(phone)) byPhone.set(phone, l)
+    // Emails are not unique across leads; the first one found keeps it.
+    if (email && !byEmail.has(email)) byEmail.set(email, l)
+  }
+  const linkOf = (contact: Pick<Registration, 'phone' | 'email'>): AttendeeLink | null => {
+    const phone = byPhone.get(contact.phone)
+    const email = byEmail.get(emailKey(contact.email) ?? '')
+    if (phone) return { lead: phone, by: 'phone', conflict: !!email && email.id !== phone.id }
+    return email ? { lead: email, by: 'email', conflict: false } : null
+  }
+
   return {
     data,
     paid,
@@ -86,8 +157,10 @@ export function buildIndex(data: CrmData): Index {
     leadById,
     staffById,
     lastCallByLead,
-    stageOf: (lead) =>
-      deriveStage(lead, paid.get(lead.id), lead.courseId ? courseById.get(lead.courseId) : undefined),
+    stageOf: (lead) => stageOf(lead, paid),
+    linkOf,
+    lastEventCall,
+    callChecks: checkCalls(data.calls, data.eventCalls, data.contactTaps),
   }
 }
 
@@ -138,8 +211,8 @@ export function canSeeLead(viewer: Staff, lead: Lead): boolean {
 }
 
 export interface Scope {
-  /** yyyy-mm, or null for all time. */
-  period: string | null
+  /** Inclusive days, or null for all time. */
+  period: DayRange | null
   branchId: string | null
   courseId: string | null
 }
@@ -158,7 +231,7 @@ export function scopedLeads(ix: Index, viewer: Staff, scope: Scope): Lead[] {
     (l) =>
       canSeeLead(viewer, l) &&
       matchesDims(l, scope) &&
-      (!scope.period || monthOf(l.enquiredAt) === scope.period),
+      (!scope.period || inRange(l.enquiredAt.slice(0, 10), scope.period)),
   )
 }
 
@@ -166,7 +239,7 @@ export function scopedLeads(ix: Index, viewer: Staff, scope: Scope): Lead[] {
 export function scopedRevenue(ix: Index, viewer: Staff, scope: Scope): Payment[] {
   return ix.data.payments.filter((p) => {
     if (p.status !== 'verified') return false
-    if (scope.period && monthOf(p.paidOn) !== scope.period) return false
+    if (scope.period && !inRange(p.paidOn, scope.period)) return false
     const lead = ix.leadById.get(p.leadId)
     return !!lead && canSeeLead(viewer, lead) && matchesDims(lead, scope)
   })
@@ -303,7 +376,7 @@ export function nextFollowUp(ix: Index, leadId: string): FollowUp | null {
   let best: FollowUp | null = null
   for (const f of ix.data.followUps) {
     if (f.leadId !== leadId || f.doneAt) continue
-    if (!best || f.dueOn < best.dueOn) best = f
+    if (!best || byDue(f, best) < 0) best = f
   }
   return best
 }
@@ -334,6 +407,8 @@ export interface StaffPerformance {
   assigned: number
   calls: number
   connected: number
+  /** Calls to masterclass and webinar attendees, counted apart from lead calls. */
+  eventCalls: number
   /** Days in the range with at least one call. */
   callDays: number
   lastCallAt: string | null
@@ -349,12 +424,15 @@ export interface StaffPerformance {
  * A null range means all time.
  */
 export function staffPerformance(ix: Index, range: DayRange | null, today: string): StaffPerformance[] {
+  const attendees = new Set(ix.data.registrations.map((r) => r.id))
   return ix.data.staff
     .filter((s) => s.role === 'sales' || ix.data.leads.some((l) => l.assignedTo === s.id))
     .map((staff) => {
       const mine = ix.data.leads.filter((l) => l.assignedTo === staff.id)
       const allCalls = ix.data.calls.filter((c) => c.by === staff.id)
       const calls = allCalls.filter((c) => inRange(localDay(c.at), range))
+      // A removed attendee's calls go with them once the page reloads; skip them until then.
+      const eventCalls = ix.data.eventCalls.filter((c) => c.by === staff.id && attendees.has(c.registrationId) && inRange(localDay(c.at), range))
       const due = ix.data.followUps.filter(
         (f) => f.assignedTo === staff.id && f.dueOn <= today && inRange(f.dueOn, range),
       )
@@ -363,6 +441,7 @@ export function staffPerformance(ix: Index, range: DayRange | null, today: strin
         assigned: mine.length,
         calls: calls.length,
         connected: calls.filter(isConnected).length,
+        eventCalls: eventCalls.length,
         callDays: new Set(calls.map((c) => localDay(c.at))).size,
         lastCallAt: allCalls.reduce<string | null>((m, c) => (!m || c.at > m ? c.at : m), null),
         slotFees: mine.filter((l) => inRange(ix.paid.get(l.id)?.firstSlotOn ?? null, range)).length,
@@ -613,40 +692,146 @@ export interface EventStats {
   registered: number
   called: number
   attended: number
-  /** Attendees whose phone is also on a lead. */
+  /** Attendees who are also leads (same phone or email). */
   alsoLeads: number
+  /** Payers and money credited to this event; see eventResults for the rule. */
   slotAfter: number
   schoolAfter: number
   revenueAfter: number
-}
-
-/** The lead with this attendee's phone, if they are one; attendees are only ever linked by phone. */
-export function leadForPhone(ix: Index, phone: string): Lead | null {
-  return ix.data.leads.find((l) => l.phone === phone) ?? null
+  /** The part of the above from leads the event brought in rather than ones already on file. */
+  newPayers: number
+  newRevenue: number
+  /** Registered, did not attend, and paid on or after the event day. Never credited. */
+  noShowPayers: number
 }
 
 /**
- * A conversion counts for an event only when the attendee is also a lead (same phone) and
- * the payment is dated on or after the event.
+ * Every event's figures at once. A verified payment is credited to one event only: the most
+ * recent one its lead attended on or before the day it was paid, with no time limit, so the
+ * events' totals add up. Leads the viewer cannot open still count (crm_attendee_payments), so
+ * a telemarketer sees the same figures as an admin. A lead is "new from the event" when it
+ * was created on or after the event day, or made from an attendee (source "event").
  */
-export function eventStats(ix: Index, event: CrmEvent): EventStats {
-  const regs = ix.data.registrations.filter((r) => r.eventId === event.id)
-  const byPhone = new Map(ix.data.leads.map((l) => [l.phone, l.id]))
-  const leadIds = new Set(regs.flatMap((r) => byPhone.get(r.phone) ?? []))
-  const after = ix.data.payments.filter(
-    (p) => p.status === 'verified' && leadIds.has(p.leadId) && p.paidOn >= event.date,
-  )
-  const payers = (kind: Payment['kind']) => new Set(after.filter((p) => p.kind === kind).map((p) => p.leadId)).size
-  return {
-    event,
-    registered: regs.length,
-    called: regs.filter((r) => r.called).length,
-    attended: regs.filter((r) => r.attended).length,
-    alsoLeads: leadIds.size,
-    slotAfter: payers('slot_fee'),
-    schoolAfter: payers('school_fee'),
-    revenueAfter: sum(after.map((p) => p.amount)),
+/** One registration as the event page lists it. */
+export interface AttendeeRow {
+  r: Registration
+  link: AttendeeLink | null
+  /** The latest logged call, if any. */
+  call: EventCall | null
+  /** Emails sent to them about this event, oldest first. */
+  emails: EventEmail[]
+  /** Registrations for other events by the same person: same phone or same email (case ignored). */
+  otherEvents: number
+}
+
+/**
+ * The event page's rows, worked out in one pass over the CRM's registrations and emails,
+ * rather than a scan of every registration for each attendee.
+ */
+export function attendeeRows(ix: Index, eventId: string): AttendeeRow[] {
+  const { registrations, eventEmails } = ix.data
+  const add = <T,>(map: Map<string, T[]>, key: string, value: T) => {
+    const list = map.get(key)
+    if (list) list.push(value)
+    else map.set(key, [value])
   }
+  const byPhone = new Map<string, string[]>()
+  const byEmail = new Map<string, string[]>()
+  for (const x of registrations) {
+    if (x.eventId === eventId) continue
+    add(byPhone, x.phone, x.id)
+    const key = emailKey(x.email)
+    if (key) add(byEmail, key, x.id)
+  }
+  const sent = new Map<string, EventEmail[]>()
+  for (const e of eventEmails) if (e.eventId === eventId && e.registrationId) add(sent, e.registrationId, e)
+  return registrations
+    .filter((r) => r.eventId === eventId)
+    .map((r) => {
+      // A set, so someone matching another registration by both phone and email counts once.
+      const others = new Set([...(byPhone.get(r.phone) ?? []), ...(byEmail.get(emailKey(r.email) ?? '') ?? [])])
+      return { r, link: ix.linkOf(r), call: ix.lastEventCall.get(r.id) ?? null, emails: sent.get(r.id) ?? [], otherEvents: others.size }
+    })
+}
+
+export function eventResults(ix: Index): Map<string, EventStats> {
+  const { events, registrations } = ix.data
+  const out = new Map<string, EventStats>(
+    events.map((event) => [
+      event.id,
+      { event, registered: 0, called: 0, attended: 0, alsoLeads: 0, slotAfter: 0, schoolAfter: 0, revenueAfter: 0, newPayers: 0, newRevenue: 0, noShowPayers: 0 },
+    ]),
+  )
+  const eventById = new Map(events.map((e) => [e.id, e]))
+  const leadsAt = new Map<string, Set<string>>()
+  const attendedBy = new Map<string, CrmEvent[]>()
+  const noShows: { event: CrmEvent; leadId: string }[] = []
+  const linkedById = new Map<string, LinkedLead>()
+  for (const r of registrations) {
+    const s = out.get(r.eventId)
+    const event = eventById.get(r.eventId)
+    if (!s || !event) continue
+    s.registered++
+    if (r.called || ix.lastEventCall.has(r.id)) s.called++
+    if (r.attended) s.attended++
+    const link = ix.linkOf(r)
+    if (!link) continue
+    linkedById.set(link.lead.id, link.lead)
+    const at = leadsAt.get(r.eventId) ?? new Set<string>()
+    leadsAt.set(r.eventId, at.add(link.lead.id))
+    if (r.attended) attendedBy.set(link.lead.id, [...(attendedBy.get(link.lead.id) ?? []), event])
+    else noShows.push({ event, leadId: link.lead.id })
+  }
+  for (const [eventId, leadIds] of Array.from(leadsAt)) {
+    const s = out.get(eventId)
+    if (s) s.alsoLeads = leadIds.size
+  }
+
+  // The viewer's own payments are current; the database's copies fill in everyone else's.
+  const seen = new Set<string>()
+  const payments: Pick<Payment, 'id' | 'leadId' | 'kind' | 'amount' | 'paidOn'>[] = []
+  for (const p of [...ix.data.payments.filter((x) => x.status === 'verified'), ...ix.data.attendeePayments]) {
+    if (seen.has(p.id) || !linkedById.has(p.leadId)) continue
+    seen.add(p.id)
+    payments.push(p)
+  }
+
+  const payers = new Map<string, { slot: Set<string>; school: Set<string>; fresh: Set<string> }>()
+  for (const p of payments) {
+    const credited = (attendedBy.get(p.leadId) ?? [])
+      .filter((e) => e.date <= p.paidOn)
+      .reduce<CrmEvent | null>((best, e) => (!best || e.date > best.date ? e : best), null)
+    const s = credited ? out.get(credited.id) : undefined
+    const lead = linkedById.get(p.leadId)
+    if (!credited || !s || !lead) continue
+    const who = payers.get(credited.id) ?? { slot: new Set<string>(), school: new Set<string>(), fresh: new Set<string>() }
+    payers.set(credited.id, who)
+    if (p.kind === 'slot_fee') who.slot.add(p.leadId)
+    else who.school.add(p.leadId)
+    s.revenueAfter += p.amount
+    if (lead.source === 'event' || localDay(lead.createdAt) >= credited.date) {
+      who.fresh.add(p.leadId)
+      s.newRevenue += p.amount
+    }
+  }
+  for (const [eventId, who] of Array.from(payers)) {
+    const s = out.get(eventId)
+    if (!s) continue
+    s.slotAfter = who.slot.size
+    s.schoolAfter = who.school.size
+    s.newPayers = who.fresh.size
+  }
+
+  const noShowPaid = new Map<string, Set<string>>()
+  for (const { event, leadId } of noShows) {
+    if (!payments.some((p) => p.leadId === leadId && p.paidOn >= event.date)) continue
+    noShowPaid.set(event.id, (noShowPaid.get(event.id) ?? new Set<string>()).add(leadId))
+  }
+  for (const [eventId, leadIds] of Array.from(noShowPaid)) {
+    const s = out.get(eventId)
+    if (s) s.noShowPayers = leadIds.size
+  }
+  return out
 }
 
 // Payments -----------------------------------------------------------------
@@ -730,7 +915,7 @@ export function report(ix: Index, viewer: Staff, scope: Scope, dim: ReportDimens
     }
   }
   const expenses = ix.data.expenses.filter((e) => {
-    if (scope.period && monthOf(e.spentOn) !== scope.period) return false
+    if (scope.period && !inRange(e.spentOn, scope.period)) return false
     if (scope.branchId && e.branchId !== scope.branchId) return false
     if (scope.courseId && e.courseId !== scope.courseId) return false
     return true

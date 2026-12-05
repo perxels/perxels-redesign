@@ -1,27 +1,36 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  addEvent,
   addGroupMember,
   addLead,
+  deleteEvent,
+  logAttendeeCall,
   logCall,
+  makeLeadFromAttendee,
   markLost,
   recordPayment,
   recoverLead,
   registerForEvent,
+  removeAttendee,
   removeGroupMember,
-  reviewPayment,
+  saveAttendance,
   saveGroup,
+  updateAttendee,
   updateStaff,
   type Ctx,
 } from '../actions'
+import { isAttendanceHeader, matchAttendance } from '../attendance'
 import { attentionFor, firstCallStatus, memberRows, schoolFeeWatch, slotFeeWatch, teamHealth } from '../attention'
 import { UNLABELLED_COLUMNS, commitImport, guessMapping, parseDate, prepareRows, type Mapping } from '../import'
 import { normalizePhone } from '../phone'
 import {
+  attendeeRows,
   buildIndex,
   deriveStage,
-  eventStats,
+  eventResults,
   funnel,
+  isConnected,
   isUntouched,
   monthRange,
   potentialVsActual,
@@ -30,7 +39,7 @@ import {
   staffPerformance,
   verifiedTotals,
 } from '../selectors'
-import type { CrmData, Lead, Payment, Staff } from '../types'
+import type { AttendeeLead, CrmData, CrmEvent, Lead, Payment, Registration, Staff } from '../types'
 
 const admin: Staff = { id: 'a', name: 'Admin', email: 'a@example.com', role: 'admin', branchId: null, active: true, createdAt: '2026-01-01T00:00:00Z' }
 const seller: Staff = { ...admin, id: 's', name: 'Seller', email: 's@example.com', role: 'sales' }
@@ -50,11 +59,17 @@ function data(): CrmData {
     expenses: [],
     events: [],
     registrations: [],
+    eventCalls: [],
     activities: [],
     audit: [],
     groups: [],
     groupMembers: [],
     staffDays: [],
+    attendeeLeads: [],
+    attendeePayments: [],
+    emailTemplates: [],
+    eventEmails: [],
+    contactTaps: [],
   }
 }
 
@@ -145,28 +160,34 @@ describe('duplicate prevention', () => {
   it('refuses a payment whose reference is already recorded, unless that one was rejected', () => {
     const d = data()
     const l = lead(d)
-    const input = { leadId: l.id, kind: 'slot_fee' as const, amount: 10000, paidOn: '2026-11-05', reference: 'TRF-1', courseStartsOn: '2027-01-12' }
+    const input = { leadId: l.id, kind: 'school_fee' as const, amount: 10000, paidOn: '2026-11-05', reference: 'TRF-1', courseStartsOn: '2027-01-12' }
     const first = recordPayment(d, ctx, input)
     assert.ok(first.ok)
     assert.equal(recordPayment(d, ctx, { ...input, reference: ' trf-1 ', paidOn: '2026-11-06' }).ok, false)
     assert.equal(recordPayment(d, ctx, { ...input, reference: 'TRF-2' }).ok, false, 'same lead, kind, amount and day')
-    assert.ok(reviewPayment(d, ctx, first.value.id, 'rejected', 'Not on statement').ok)
+    // Rejections came from the old verification step; the records stay, and still free their reference.
+    first.value.status = 'rejected'
     assert.ok(recordPayment(d, ctx, input).ok)
   })
-  it('reviews a payment once', () => {
+  it('counts every payment at once, signed by whoever recorded it', () => {
     const d = data()
     const l = lead(d)
-    const p = recordPayment(d, ctx, { leadId: l.id, kind: 'slot_fee', amount: 10000, paidOn: '2026-11-05', reference: 'R', courseStartsOn: '2027-01-12' })
-    assert.ok(p.ok)
-    assert.ok(reviewPayment(d, ctx, p.value.id, 'verified', '').ok)
-    assert.deepEqual(reviewPayment(d, ctx, p.value.id, 'rejected', 'late'), { ok: false, code: 'not_pending', ref: undefined })
+    const sctx = { ...ctx, actor: seller }
+    const slot = recordPayment(d, sctx, { leadId: l.id, kind: 'slot_fee', amount: 10000, paidOn: '2026-11-05', reference: 'S', courseStartsOn: '2027-01-12' })
+    const school = recordPayment(d, sctx, { leadId: l.id, kind: 'school_fee', amount: 90000, paidOn: '2026-11-05', reference: 'T', courseStartsOn: null })
+    for (const r of [slot, school]) {
+      assert.ok(r.ok)
+      assert.equal(r.value.status, 'verified')
+      assert.equal(r.value.reviewedBy, seller.id)
+      assert.equal(r.value.reviewedAt, ctx.now)
+    }
   })
-  it('lets only verifiers verify', () => {
+  it("takes a slot fee only at the course's slot fee", () => {
     const d = data()
     const l = lead(d)
-    const p = recordPayment(d, ctx, { leadId: l.id, kind: 'slot_fee', amount: 10000, paidOn: '2026-11-05', reference: 'R', courseStartsOn: '2027-01-12' })
-    assert.ok(p.ok)
-    assert.equal(reviewPayment(d, { ...ctx, actor: seller }, p.value.id, 'verified', '').ok, false)
+    const input = { leadId: l.id, kind: 'slot_fee' as const, paidOn: '2026-11-05', reference: 'S', courseStartsOn: '2027-01-12' }
+    assert.equal(recordPayment(d, ctx, { ...input, amount: 5000 }).ok, false)
+    assert.ok(recordPayment(d, ctx, { ...input, amount: 10000 }).ok)
   })
 })
 
@@ -174,7 +195,7 @@ describe('loss and recovery', () => {
   it('keeps the original loss when a lead is recovered', () => {
     const d = data()
     const l = lead(d)
-    d.followUps.push({ id: 'f', leadId: l.id, assignedTo: 's', dueOn: '2026-11-10', note: '', doneAt: null, createdBy: 'a', createdAt: '' })
+    d.followUps.push({ id: 'f', leadId: l.id, assignedTo: 's', dueOn: '2026-11-10', dueTime: null, note: '', doneAt: null, createdBy: 'a', createdAt: '' })
     assert.ok(markLost(d, ctx, l.id, 'affordability', 'Next batch').ok)
     assert.equal(d.followUps.length, 0, 'open follow-ups close with the loss')
     assert.ok(recoverLead(d, { ...ctx, now: '2026-11-25T10:00:00.000Z' }, l.id).ok)
@@ -534,7 +555,7 @@ describe('first call on new leads', () => {
     const d = data()
     const l = lead(d)
     assert.equal(isUntouched(buildIndex(d), l), true)
-    assert.ok(logCall(d, ctx, { leadId: l.id, outcome: 'no_answer', outcomeDetail: '', note: '', stage: null, temperature: null, followUpOn: null, completesFollowUpId: null, lost: null }).ok)
+    assert.ok(logCall(d, ctx, { leadId: l.id, outcome: 'no_answer', outcomeDetail: '', note: '', status: null, temperature: null, followUpOn: null, followUpTime: null, completesFollowUpId: null, lost: null }).ok)
     assert.equal(isUntouched(buildIndex(d), l), false)
   })
 
@@ -612,7 +633,7 @@ describe('one person, one lead', () => {
 })
 
 describe('call outcomes', () => {
-  const base = { outcomeDetail: '', note: '', stage: null, temperature: null, followUpOn: null, completesFollowUpId: null, lost: null }
+  const base = { outcomeDetail: '', note: '', status: null, temperature: null, followUpOn: null, followUpTime: null, completesFollowUpId: null, lost: null }
 
   it("needs the caller's own words when nothing else fits", () => {
     const d = data()
@@ -627,6 +648,51 @@ describe('call outcomes', () => {
     const l = lead(d)
     assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'busy', outcomeDetail: 'stale text' }).ok)
     assert.equal(d.calls[0].outcomeDetail, '')
+  })
+
+  it('moves a new lead to contacted only when a conversation was held', () => {
+    const d = data()
+    const l = lead(d)
+    assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'unable_to_talk' }).ok)
+    assert.equal(l.manualStage, 'enquiry')
+    assert.equal(isConnected(d.calls[0]), false, 'picked up but could not talk is not a connection')
+    assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered' }).ok)
+    assert.equal(l.manualStage, 'contacted')
+    assert.equal(isConnected(d.calls[1]), true)
+  })
+
+  it('keeps the status from a conversation on the lead and in its history', () => {
+    const d = data()
+    const l = lead(d)
+    assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered', status: 'waiting_payment' }).ok)
+    assert.equal(l.status, 'waiting_payment')
+    assert.ok(d.activities.some((a) => a.leadId === l.id && a.kind === 'status' && a.text === 'Status: Waiting for payment'))
+  })
+
+  it('refuses a status or temperature when there was no conversation', () => {
+    const d = data()
+    const l = lead(d)
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'unable_to_talk', status: 'interested' }).ok, false)
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'no_answer', temperature: 'hot' }).ok, false)
+    assert.equal(l.status, null)
+    assert.equal(d.calls.length, 0)
+  })
+
+  it('schedules every requested callback, keeping the note on the follow-up', () => {
+    const d = data()
+    const l = lead(d)
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'callback_requested' }).ok, false)
+    assert.equal(
+      logCall(d, ctx, { ...base, leadId: l.id, outcome: 'callback_requested', followUpOn: '2026-12-10', lost: { reason: 'unreachable', note: '' } }).ok,
+      false,
+    )
+    assert.equal(d.calls.length, 0)
+    assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'callback_requested', note: 'In a meeting', followUpOn: '2026-12-10', followUpTime: '14:00' }).ok)
+    assert.equal(d.calls[0].note, 'In a meeting')
+    assert.deepEqual(
+      d.followUps.map((f) => [f.leadId, f.dueOn, f.dueTime, f.note]),
+      [[l.id, '2026-12-10', '14:00', 'In a meeting']],
+    )
   })
 })
 
@@ -659,12 +725,6 @@ describe('masterclass attendees stay out of leads', () => {
     notes: null,
   }
 
-  function withEvent() {
-    const d = data()
-    d.events.push({ id: 'ev', title: 'UX masterclass', kind: 'masterclass', date: '2026-11-10', mode: 'online', branchId: null, courseId: null })
-    return d
-  }
-
   it('registers an attendee without creating a lead, once per phone', () => {
     const d = withEvent()
     assert.ok(registerForEvent(d, ctx, 'ev', { name: 'Kemi', phone: '+234 803 111 2222', email: null }).ok)
@@ -677,10 +737,10 @@ describe('masterclass attendees stay out of leads', () => {
     })
   })
 
-  it('imports an event sheet as attendees only', () => {
+  it('imports an event sheet as attendees only, keeping the form\'s other answers', () => {
     const d = withEvent()
     const rows = prepareRows(
-      [{ Name: 'Kemi', Phone: '08031112222' }, { Name: 'Femi', Phone: '08031113333' }, { Name: 'No phone', Phone: '' }],
+      [{ Name: 'Kemi', Phone: '08031112222', Occupation: 'Banker', Notes: '' }, { Name: 'Femi', Phone: '08031113333' }, { Name: 'No phone', Phone: '' }],
       mapping,
       d,
       { source: 'other', campaignId: null, courseId: null, branchId: null },
@@ -690,18 +750,295 @@ describe('masterclass attendees stay out of leads', () => {
     assert.ok(done.ok)
     assert.deepEqual(done.value, { created: 0, repeats: 0, skipped: 1, registered: 2 })
     assert.equal(d.leads.length, 0)
+    assert.deepEqual(d.registrations[0].answers, { Occupation: 'Banker' }, 'blank cells and the name and phone columns are left out')
   })
 
-  it('links an attendee to a lead by phone only to count what they paid after the event', () => {
+  it('credits what an attendee paid after the event they attended', () => {
     const d = withEvent()
     const l = lead(d)
     registerForEvent(d, ctx, 'ev', { name: 'Ada', phone: l.phone, email: null })
     registerForEvent(d, ctx, 'ev', { name: 'Not a lead', phone: '08031119999', email: null })
+    d.registrations[0].attended = true
     d.payments.push(payment({ leadId: l.id, paidOn: '2026-11-12' }), payment({ leadId: l.id, paidOn: '2026-11-01', kind: 'school_fee' }))
-    const s = eventStats(buildIndex(d), d.events[0])
+    const s = eventResults(buildIndex(d)).get('ev')
+    assert.ok(s)
     assert.equal(s.registered, 2)
     assert.equal(s.alsoLeads, 1)
     assert.equal(s.slotAfter, 1)
     assert.equal(s.schoolAfter, 0, 'paid before the event')
+    assert.equal(s.revenueAfter, 10000)
+  })
+})
+
+function withEvent(): CrmData {
+  const d = data()
+  d.events.push(event('ev', '2026-11-10'))
+  return d
+}
+
+function event(id: string, date: string): CrmEvent {
+  return { id, title: `Masterclass ${id}`, kind: 'masterclass', date, startTime: null, mode: 'online', venue: '', branchId: null, courseId: null }
+}
+
+function attendeeLead(over: Partial<AttendeeLead>): AttendeeLead {
+  return {
+    id: crypto.randomUUID(),
+    phone: '08035550000',
+    email: null,
+    assignedTo: 'someone-else',
+    manualStage: 'contacted',
+    courseId: 'uiux',
+    source: 'instagram',
+    createdAt: '2026-10-01T09:00:00.000Z',
+    lost: false,
+    ...over,
+  }
+}
+
+describe('event attendee rows', () => {
+  const reg = (id: string, eventId: string, phone: string, email: string | null) => ({
+    id, eventId, name: id, phone, email, answers: {}, registeredAt: '2026-11-01T09:00:00.000Z', called: false, attended: false,
+  })
+
+  it("counts each other registration once, matching phone or email whatever the email's case", () => {
+    const d = withEvent()
+    d.events.push(event('ev2', '2026-11-20'), event('ev3', '2026-11-30'))
+    d.registrations.push(
+      reg('here', 'ev', '08030000001', 'Ada@Example.com'),
+      reg('same-both', 'ev2', '08030000001', 'ada@example.com'),
+      reg('same-email', 'ev3', '08039999999', 'ADA@example.com'),
+      reg('stranger', 'ev2', '08038888888', null),
+    )
+    const [row] = attendeeRows(buildIndex(d), 'ev')
+    assert.equal(row.r.id, 'here')
+    assert.equal(row.otherEvents, 2, 'phone-and-email match counts once; the stranger and this event do not count')
+  })
+
+  it("collects only this event's emails to each attendee", () => {
+    const d = withEvent()
+    d.events.push(event('ev2', '2026-11-20'))
+    d.registrations.push(reg('a', 'ev', '08030000001', 'a@x.com'), reg('b', 'ev', '08030000002', 'b@x.com'))
+    const mail = (id: string, eventId: string, registrationId: string | null) => ({
+      id, eventId, registrationId, toName: 'A', toEmail: 'a@x.com', subject: 'Hi', templateId: null, sentBy: 'admin', sentAt: '2026-11-02T09:00:00.000Z', providerId: null,
+    })
+    d.eventEmails.push(mail('m1', 'ev', 'a'), mail('m2', 'ev', 'a'), mail('m3', 'ev2', 'b'), mail('m4', 'ev', null))
+    const rows = attendeeRows(buildIndex(d), 'ev')
+    assert.deepEqual(rows.map((x) => x.emails.map((e) => e.id)), [['m1', 'm2'], []])
+  })
+})
+
+describe('linking attendees to leads', () => {
+  it('links by phone first, then by email, and flags a phone and email that point at different leads', () => {
+    const d = withEvent()
+    const byPhone = lead(d, '08031110001')
+    const byEmail = lead(d, '08031110002')
+    byEmail.email = 'Ada@Example.com'
+    const ix = buildIndex(d)
+    assert.equal(ix.linkOf({ phone: '08031110001', email: null })?.by, 'phone')
+    const email = ix.linkOf({ phone: '08039999999', email: 'ada@example.com' })
+    assert.equal(email?.by, 'email')
+    assert.equal(email?.lead.id, byEmail.id)
+    const both = ix.linkOf({ phone: '08031110001', email: 'ada@example.com' })
+    assert.equal(both?.lead.id, byPhone.id, 'the phone wins')
+    assert.equal(both?.conflict, true)
+    assert.equal(ix.linkOf({ phone: '08039999999', email: null }), null)
+  })
+
+  it("shows a telemarketer whose lead an attendee is, even when it is a colleague's", () => {
+    const d = withEvent()
+    const other = attendeeLead({ phone: '08031112222' })
+    d.attendeeLeads.push(other)
+    d.attendeePayments.push({ id: 'p1', leadId: other.id, kind: 'slot_fee', amount: 10000, paidOn: '2026-11-11' })
+    const link = buildIndex(d).linkOf({ phone: '08031112222', email: null })
+    assert.equal(link?.lead.lead, null, 'they cannot open it')
+    assert.equal(link?.lead.assignedTo, 'someone-else')
+    assert.equal(link?.lead.stage, 'slot_fee')
+  })
+
+  it("will not make a lead of an attendee who is already a colleague's lead", () => {
+    const d = withEvent()
+    d.attendeeLeads.push(attendeeLead({ email: 'kemi@example.com' }))
+    const r = registerForEvent(d, { ...ctx, actor: seller }, 'ev', { name: 'Kemi', phone: '08031112222', email: 'KEMI@example.com' })
+    assert.ok(r.ok)
+    const made = makeLeadFromAttendee(d, { ...ctx, actor: seller }, r.value.id)
+    assert.equal(made.ok, false)
+    assert.equal(d.leads.length, 0)
+  })
+
+  it('makes a lead from an attendee on purpose, owned by the telemarketer who made it', () => {
+    const d = withEvent()
+    const r = registerForEvent(d, { ...ctx, actor: seller }, 'ev', { name: 'Kemi', phone: '08031112222', email: null })
+    assert.ok(r.ok)
+    const made = makeLeadFromAttendee(d, { ...ctx, actor: seller }, r.value.id)
+    assert.ok(made.ok)
+    assert.equal(made.value.source, 'event')
+    assert.equal(made.value.assignedTo, seller.id)
+  })
+})
+
+describe('event results credit each payment once', () => {
+  function twoEvents() {
+    const d = data()
+    d.events.push(event('first', '2026-11-01'), event('second', '2026-11-15'))
+    return d
+  }
+  const attend = (d: CrmData, eventId: string, phone: string, attended = true) => {
+    const r = registerForEvent(d, ctx, eventId, { name: 'Someone', phone, email: null })
+    assert.ok(r.ok)
+    r.value.attended = attended
+  }
+
+  it('credits the latest event attended on or before the payment, so totals add up', () => {
+    const d = twoEvents()
+    const l = lead(d)
+    attend(d, 'first', l.phone)
+    attend(d, 'second', l.phone)
+    d.payments.push(
+      payment({ leadId: l.id, paidOn: '2026-11-05', amount: 10000 }),
+      payment({ leadId: l.id, paidOn: '2026-11-20', kind: 'school_fee', amount: 190000 }),
+    )
+    const results = eventResults(buildIndex(d))
+    assert.equal(results.get('first')?.revenueAfter, 10000)
+    assert.equal(results.get('second')?.revenueAfter, 190000)
+    assert.equal(results.get('first')?.schoolAfter, 0)
+  })
+
+  it('never credits a no-show, but counts them apart', () => {
+    const d = twoEvents()
+    const l = lead(d)
+    attend(d, 'first', l.phone, false)
+    d.payments.push(payment({ leadId: l.id, paidOn: '2026-11-05' }))
+    const s = eventResults(buildIndex(d)).get('first')
+    assert.equal(s?.revenueAfter, 0)
+    assert.equal(s?.noShowPayers, 1)
+  })
+
+  it('splits leads the event brought in from leads already on file', () => {
+    const d = twoEvents()
+    const before = lead(d, '08031110001') // created 2026-11-20 by ctx, after both events
+    before.createdAt = '2026-10-01T09:00:00.000Z'
+    const after = lead(d, '08031110002')
+    attend(d, 'first', before.phone)
+    attend(d, 'first', after.phone)
+    d.payments.push(payment({ leadId: before.id, paidOn: '2026-11-02' }), payment({ leadId: after.id, paidOn: '2026-11-21' }))
+    const s = eventResults(buildIndex(d)).get('first')
+    assert.equal(s?.revenueAfter, 20000)
+    assert.equal(s?.newPayers, 1)
+    assert.equal(s?.newRevenue, 10000)
+  })
+
+  it("counts a colleague's lead's payment, so a telemarketer sees the admin's figures", () => {
+    const d = twoEvents()
+    const other = attendeeLead({ phone: '08031112222' })
+    d.attendeeLeads.push(other)
+    d.attendeePayments.push({ id: 'p1', leadId: other.id, kind: 'slot_fee', amount: 10000, paidOn: '2026-11-03' })
+    attend(d, 'first', other.phone)
+    assert.equal(eventResults(buildIndex(d)).get('first')?.revenueAfter, 10000)
+  })
+})
+
+describe('events and attendees', () => {
+  it('keeps an event while anyone is registered for it', () => {
+    const d = withEvent()
+    registerForEvent(d, ctx, 'ev', { name: 'Kemi', phone: '08031112222', email: null })
+    assert.equal(deleteEvent(d, ctx, 'ev').ok, false)
+    removeAttendee(d, ctx, d.registrations[0].id)
+    assert.ok(deleteEvent(d, ctx, 'ev').ok)
+    assert.equal(d.events.length, 0)
+  })
+
+  it('asks for a branch when the event is in person', () => {
+    const d = data()
+    const input = { ...event('x', '2026-12-01'), mode: 'physical' as const }
+    assert.equal(addEvent(d, ctx, input).ok, false)
+    assert.ok(addEvent(d, ctx, { ...input, branchId: 'yaba', startTime: '18:30' }).ok)
+    assert.equal(addEvent(d, ctx, { ...input, branchId: 'yaba', startTime: '25:00' }).ok, false)
+  })
+
+  it('will not fix an attendee onto a phone someone else registered with', () => {
+    const d = withEvent()
+    registerForEvent(d, ctx, 'ev', { name: 'Kemi', phone: '08031112222', email: null })
+    registerForEvent(d, ctx, 'ev', { name: 'Femi', phone: '08031113333', email: null })
+    const femi = d.registrations[1].id
+    assert.equal(updateAttendee(d, ctx, femi, { name: 'Femi', phone: '0803 111 2222', email: null }).ok, false)
+    assert.ok(updateAttendee(d, ctx, femi, { name: 'Femi O', phone: '08031114444', email: 'F@x.com' }).ok)
+    assert.equal(d.registrations[1].email, 'f@x.com')
+  })
+
+  it('logs an attendee call apart from lead calls and counts it for the caller', () => {
+    const d = withEvent()
+    registerForEvent(d, ctx, 'ev', { name: 'Kemi', phone: '08031112222', email: null })
+    const reg = d.registrations[0]
+    assert.equal(logAttendeeCall(d, { ...ctx, actor: seller }, reg.id, { outcome: 'other', outcomeDetail: ' ', note: '' }).ok, false)
+    assert.ok(logAttendeeCall(d, { ...ctx, actor: seller }, reg.id, { outcome: 'no_answer', outcomeDetail: '', note: '' }).ok)
+    assert.equal(reg.called, true)
+    assert.equal(d.calls.length, 0)
+    const me = staffPerformance(buildIndex(d), null, '2026-11-20').find((p) => p.staff.id === seller.id)
+    assert.equal(me?.eventCalls, 1)
+    assert.equal(me?.calls, 0)
+  })
+
+  it('saves reviewed attendance and adds people who came without signing up', () => {
+    const d = withEvent()
+    registerForEvent(d, ctx, 'ev', { name: 'Kemi', phone: '08031112222', email: null })
+    const done = saveAttendance(d, ctx, 'ev', {
+      registrationIds: [d.registrations[0].id],
+      add: [{ name: 'Walk In', phone: '08031115555', email: null }, { name: 'Kemi again', phone: '08031112222', email: null }],
+    })
+    assert.ok(done.ok)
+    assert.deepEqual(done.value, { marked: 1, added: 1, skipped: 1 })
+    assert.ok(d.registrations.every((r) => r.attended))
+  })
+})
+
+describe('attendance sheets', () => {
+  const regs = (): Registration[] => {
+    const d = withEvent()
+    registerForEvent(d, ctx, 'ev', { name: 'Oluwatobi Adeyemi', phone: '08031110001', email: 'tobi@example.com' })
+    registerForEvent(d, ctx, 'ev', { name: 'Chioma Okafor', phone: '08031110002', email: null })
+    registerForEvent(d, ctx, 'ev', { name: 'Ade Bello', phone: '08031110003', email: null })
+    registerForEvent(d, ctx, 'ev', { name: 'Ade Johnson', phone: '08031110004', email: null })
+    return d.registrations
+  }
+  const cols = { name: 'Name', phone: 'Phone', email: 'Email' }
+
+  it('matches by phone or email for certain', () => {
+    const rows = matchAttendance([{ Name: 'x', Phone: '+2348031110002' }, { Name: 'whoever', Email: 'TOBI@example.com' }], cols, regs())
+    assert.equal(rows[0].match.by, 'phone')
+    assert.equal(rows[1].match.by, 'email')
+  })
+
+  it('suggests a person whose name was shortened, reordered or titled, for someone to confirm', () => {
+    const r = regs()
+    const rows = matchAttendance([{ Name: 'Tobi A.' }, { Name: 'Engr. Okafor Chioma' }, { Name: 'iPhone' }], cols, r)
+    assert.deepEqual(rows[0].match, { by: 'name', suggestions: [r[0].id], best: r[0].id })
+    assert.equal(rows[1].match.by === 'name' && rows[1].match.best, r[1].id)
+    assert.equal(rows[2].match.by, 'none')
+  })
+
+  it('offers a shared first name to choose from without picking one', () => {
+    const r = regs()
+    const [row] = matchAttendance([{ Name: 'Ade' }], cols, r)
+    assert.ok(row.match.by === 'name')
+    assert.equal(row.match.best, null)
+    assert.deepEqual(new Set(row.match.suggestions.slice(0, 2)), new Set([r[2].id, r[3].id]), 'exact first names first')
+    assert.deepEqual(row.match.suggestions.slice(2), [r[0].id], '"Ade" may be short for Adeyemi, so they are offered last')
+  })
+
+  it('lists someone who rejoined the call once', () => {
+    const rows = matchAttendance([{ Name: 'Chioma', Phone: '08031110002' }, { Name: 'Chioma', Phone: '08031110002' }], cols, regs())
+    assert.equal(rows[1].repeatOfLine, 2)
+    assert.equal(rows[1].match.by, 'none')
+  })
+
+  it('does not suggest someone already found by phone', () => {
+    const r = regs()
+    const rows = matchAttendance([{ Name: 'Chi', Phone: '08031110002' }, { Name: 'Chioma O' }], cols, r)
+    assert.equal(rows[1].match.by, 'none')
+  })
+
+  it('reads a person column as a header row', () => {
+    assert.ok(isAttendanceHeader(['Name (Original Name)', 'User Email', 'Join Time']))
+    assert.equal(isAttendanceHeader(['Meeting ID', 'Topic', 'Host Name']), false)
   })
 })

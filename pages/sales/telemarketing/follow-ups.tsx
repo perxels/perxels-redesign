@@ -4,11 +4,13 @@ import { Button } from '@/components/ui/button'
 import { ListTable } from '@/features/sales/ListTable'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
+import { ContactLink } from '@/features/sales/ContactLink'
 import { LogCallDialog } from '@/features/sales/dialogs'
-import { day, dueLabel, num, todayOn } from '@/features/sales/format'
+import { day, dueText, num, todayOn } from '@/features/sales/format'
 import { EmptyState, FilterSelect, TemperatureBadge, useNames } from '@/features/sales/parts'
+import { ReminderSwitch } from '@/features/sales/reminders'
 import { useQueryState } from '@/features/sales/use-query-state'
-import { setFollowUpDone } from '@/lib/sales/actions'
+import { byDue } from '@/lib/sales/reminders'
 import { followUpView, visibleFollowUps, type FollowUpView } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import type { FollowUp } from '@/lib/sales/types'
@@ -17,11 +19,11 @@ const VIEWS: { value: FollowUpView; label: string; empty: string }[] = [
   { value: 'today', label: 'Due today', empty: 'Nothing is due today. Upcoming follow-ups move here on their day.' },
   { value: 'overdue', label: 'Overdue', empty: 'Nothing is overdue. Every follow-up so far was done on time or later.' },
   { value: 'upcoming', label: 'Upcoming', empty: 'Nothing is scheduled. Choose "Follow up on a date" when you log a call.' },
-  { value: 'completed', label: 'Completed', empty: 'No follow-up has been marked done yet.' },
+  { value: 'completed', label: 'Completed', empty: 'Nothing is completed yet. Logging a call on a follow-up completes it.' },
 ]
 
 function FollowUps() {
-  const { ix, data, run } = useSales()
+  const { ix, data } = useSales()
   const viewer = useViewer()
   const names = useNames()
   const [view, setView] = useQueryState('view', 'today')
@@ -40,7 +42,7 @@ function FollowUps() {
   }, [all, today])
   const rows = all
     .filter((f) => followUpView(f, today) === view)
-    .sort((a, b) => (view === 'completed' ? (b.doneAt ?? '').localeCompare(a.doneAt ?? '') : a.dueOn.localeCompare(b.dueOn)))
+    .sort((a, b) => (view === 'completed' ? (b.doneAt ?? '').localeCompare(a.doneAt ?? '') : byDue(a, b)))
   const current = VIEWS.find((v) => v.value === view) ?? VIEWS[0]
   const callingLead = calling ? ix.leadById.get(calling.leadId) : undefined
 
@@ -66,6 +68,7 @@ function FollowUps() {
               options={data.staff.filter((s) => s.role === 'sales').map((s) => ({ value: s.id, label: s.name }))}
             />
           )}
+          <ReminderSwitch />
         </div>
       }
     >
@@ -89,15 +92,15 @@ function FollowUps() {
                   <Link href={`/sales/leads/${lead.id}`} className="inline-block py-0.5 font-medium underline-offset-4 hover:underline">
                     {lead.name}
                   </Link>
-                  <a href={`tel:${lead.phone}`} className="block w-fit py-0.5 text-sm text-muted-foreground tabular-nums hover:text-foreground">
+                  <ContactLink channel="call" phone={lead.phone} contact={{ leadId: lead.id }} className="block w-fit py-0.5 text-sm text-muted-foreground tabular-nums hover:text-foreground">
                     {lead.phone}
-                  </a>
+                  </ContactLink>
                 </>
               ),
             },
             {
               header: view === 'completed' ? 'Done' : 'Due',
-              cell: ({ f }) => <span className={view === 'overdue' ? 'text-destructive' : undefined}>{f.doneAt ? day(f.doneAt) : dueLabel(f.dueOn, today)}</span>,
+              cell: ({ f }) => <span className={view === 'overdue' ? 'text-destructive' : undefined}>{f.doneAt ? day(f.doneAt) : dueText(f, today)}</span>,
             },
             {
               header: 'What to do',
@@ -107,26 +110,21 @@ function FollowUps() {
             },
             { header: 'Temperature', cell: ({ lead }) => <TemperatureBadge t={lead.temperature} /> },
             ...(viewer.role !== 'sales' ? [{ header: 'Telemarketer', cell: ({ f }: { f: FollowUp }) => names.staff(f.assignedTo) }] : []),
-            {
-              header: 'Actions',
-              hideHeader: true,
-              card: 'footer',
-              cell: ({ f }) =>
-                f.doneAt ? (
-                  <Button type="button" size="sm" variant="ghost" onClick={() => run((d, ctx) => setFollowUpDone(d, ctx, f.id, false))}>
-                    Reopen
-                  </Button>
-                ) : (
-                  <>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => run((d, ctx) => setFollowUpDone(d, ctx, f.id, true))}>
-                      Mark done
-                    </Button>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setCalling(f)}>
-                      Log a call
-                    </Button>
-                  </>
-                ),
-            },
+            // Only a logged call completes a follow-up, so what happened is always on the lead's history.
+            ...(view !== 'completed'
+              ? [
+                  {
+                    header: 'Actions',
+                    hideHeader: true,
+                    card: 'footer' as const,
+                    cell: ({ f }: { f: FollowUp }) => (
+                      <Button type="button" size="sm" variant="outline" onClick={() => setCalling(f)}>
+                        Log a call
+                      </Button>
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
       )}

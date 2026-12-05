@@ -24,20 +24,21 @@ export const IMPORT_FIELDS = [
 export type ImportField = (typeof IMPORT_FIELDS)[number]
 export type Mapping = Record<ImportField, string | null>
 
+// Short hints in brackets, not descriptions: the client found the bare names unclear.
 export const FIELD_LABELS: Record<ImportField, string> = {
   name: 'Full name',
-  phone: 'Phone',
+  phone: 'Phone (WhatsApp number)',
   email: 'Email',
   course: 'Course',
-  branch: 'Branch or location',
-  source: 'Source',
-  campaign: 'Campaign',
-  date: 'Enquiry date',
-  readiness: 'Readiness',
-  affordability: 'Fee fits budget',
-  paymentPlan: 'Instalment preference',
+  branch: 'Branch (preferred location)',
+  source: 'Source (IG, TikTok, Google)',
+  campaign: 'Campaign (the ad they came from)',
+  date: 'Enquiry date (form timestamp)',
+  readiness: 'Readiness (when they can start)',
+  affordability: 'Fee fits budget (investment ability)',
+  paymentPlan: 'Instalment preference (full, 2 or 3)',
   occupation: 'Occupation',
-  notes: 'Notes',
+  notes: 'Notes (call remarks)',
 }
 
 /**
@@ -218,6 +219,11 @@ export interface PreparedRow {
   existingLeadId: string | null
   /** An earlier row in this file with the same phone or email. */
   repeatOfLine: number | null
+  /**
+   * Every filled cell outside the name, phone and email columns, by column name. Kept on
+   * event attendees so callers see the sign-up form's answers; lead imports ignore it.
+   */
+  answers: Record<string, string>
 }
 
 export function prepareRows(
@@ -281,6 +287,13 @@ export function prepareRows(
     const source = parseSource(cell('source')) ?? defaults.source
     const notes = [text(cell('notes')), ...remarks].filter(Boolean).join('\n')
 
+    const contact = new Set([mapping.name, mapping.phone, mapping.email])
+    const answers = Object.fromEntries(
+      Object.entries(row)
+        .filter(([column]) => !contact.has(column))
+        .map(([column, v]) => [column, text(v)])
+        .filter(([, v]) => v !== ''),
+    )
     const existing = phone ? findExistingLead(data, phone, email) : null
     const repeatOfLine = (phone ? seen.get(phone) : undefined) ?? (email ? seenEmail.get(email) : undefined) ?? null
     if (phone && repeatOfLine === null) {
@@ -306,6 +319,7 @@ export function prepareRows(
       warnings,
       existingLeadId: existing?.id ?? null,
       repeatOfLine,
+      answers,
     }
   })
 }
@@ -330,6 +344,7 @@ function blank(line: number, defaults: Defaults, nowIso: string): PreparedRow {
     warnings: [],
     existingLeadId: null,
     repeatOfLine: null,
+    answers: {},
   }
 }
 
@@ -410,7 +425,7 @@ function commitAttendees(d: CrmData, ctx: Ctx, rows: PreparedRow[], eventId: str
       summary.skipped++
       continue
     }
-    const r = registerForEvent(d, ctx, eventId, { name: row.name, phone: row.phone, email: row.email })
+    const r = registerForEvent(d, ctx, eventId, { name: row.name, phone: row.phone, email: row.email, answers: row.answers })
     if (r.ok) summary.registered++
     else if (r.code === 'already_registered') summary.repeats++
     else summary.skipped++

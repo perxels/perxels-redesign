@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { can } from '@/lib/sales/access'
 import {
@@ -35,6 +36,7 @@ import {
   AFFORDABILITY,
   CALL_OUTCOMES,
   LABELS,
+  LEAD_STATUSES,
   LOSS_REASONS,
   PAYMENT_PLANS,
   READINESS,
@@ -42,15 +44,18 @@ import {
   type Affordability,
   type CallOutcome,
   type Lead,
+  type LeadStatus,
   type LossReason,
-  type ManualStage,
   type PaymentKind,
   type PaymentPlan,
   type Readiness,
   type Source,
   type Temperature,
 } from '@/lib/sales/types'
-import { todayOn } from './format'
+import { saved } from './feedback'
+import { dueText, money, num, todayOn } from './format'
+import { MoneyInput } from './parts'
+import { askForReminders } from './reminders'
 
 const NONE = 'none'
 
@@ -117,6 +122,7 @@ export function DialogForm({
   onSubmit,
   submitLabel,
   wide,
+  pending,
 }: {
   open: boolean
   onOpenChange: (o: boolean) => void
@@ -126,6 +132,8 @@ export function DialogForm({
   onSubmit: () => void
   submitLabel: string
   wide?: boolean
+  /** A submit is in flight: the button is disabled so a second click cannot repeat it. */
+  pending?: boolean
 }) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -144,7 +152,10 @@ export function DialogForm({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit">{submitLabel}</Button>
+            <Button type="submit" disabled={pending}>
+              {pending && <Spinner data-icon="inline-start" />}
+              {submitLabel}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -154,8 +165,44 @@ export function DialogForm({
 
 export const opts = <T extends string>(values: readonly T[], labels: Record<T, string>) => values.map((v) => ({ value: v, label: labels[v] }))
 
+const REMINDER_HINT = 'With a time, whoever owns the lead is reminded 15 minutes before and at the time, while the CRM is open.'
+
+/** Confirms a save that scheduled a follow-up, and offers desktop reminders when it has a time (this runs inside the click, which browsers require). */
+function followUpScheduled(title: string, on: string, time: string) {
+  // Worded like the follow-up list: "Follow-up: Tomorrow, 14:30".
+  saved(title, { description: `Follow-up: ${dueText({ dueOn: on, dueTime: time || null }, todayOn())}` })
+  if (time) void askForReminders()
+}
+
 // Log a call ----------------------------------------------------------------
 
+/** "Lead Status Update" choices: the statuses kept on a lead, then the two that mark it lost instead. */
+type StatusChoice = LeadStatus | 'not_interested' | 'lost'
+const STATUS_CHOICES: { value: StatusChoice; label: string }[] = [
+  ...opts(LEAD_STATUSES, LABELS.leadStatus),
+  { value: 'not_interested', label: 'Not interested' },
+  { value: 'lost', label: 'Lost' },
+]
+
+/** Hints for the optional note on calls without a conversation, so the field reads as part of that outcome. */
+const NOTE_HINT: Record<Exclude<CallOutcome, 'answered'>, string> = {
+  unable_to_talk: 'Driving, asked to talk later',
+  no_answer: 'Rang out twice',
+  busy: 'Line busy both times',
+  switched_off: 'Switched off since morning',
+  voicemail: 'Left the usual message',
+  callback_requested: 'In a meeting, asked for 2pm',
+  wrong_number: 'The person who answered does not know them',
+  other: 'Anything else worth knowing',
+}
+
+/**
+ * The form follows the outcome. A conversation ("Answered – Conversation held") asks what they
+ * said, their status and how warm they are; "Not interested" or "Lost" there ends it, so no
+ * next step. Every other outcome takes an optional note and asks what comes next, except a
+ * callback request, which always schedules the call back. A wrong number starts at "Mark as
+ * lost" (unreachable).
+ */
 export function LogCallDialog({
   lead,
   open,
@@ -171,36 +218,76 @@ export function LogCallDialog({
   const [outcome, setOutcome] = useState<CallOutcome>('answered')
   const [outcomeDetail, setOutcomeDetail] = useState('')
   const [note, setNote] = useState('')
-  const [stage, setStage] = useState<ManualStage | null>(null)
+  const [status, setStatus] = useState<StatusChoice | null>(null)
   const [temperature, setTemperature] = useState<Temperature | null>(lead.temperature)
   const [next, setNext] = useState<'follow_up' | 'none' | 'lost'>('follow_up')
   const [followUpOn, setFollowUpOn] = useState('')
+  const [followUpTime, setFollowUpTime] = useState('')
   const [reason, setReason] = useState<LossReason | null>(null)
   const [result, setResult] = useState<Result<unknown> | null>(null)
   const [touched, setTouched] = useState(false)
 
-  const missingDate = next === 'follow_up' && !followUpOn
-  const missingReason = next === 'lost' && !reason
+  const conversation = outcome === 'answered'
+  const callback = outcome === 'callback_requested'
+  // A callback request always schedules the call back, whatever was picked before switching to it.
+  const step = callback ? 'follow_up' : next
+  // After a conversation, losing the lead is a status; otherwise it is a next step.
+  const losing = conversation ? status === 'lost' || status === 'not_interested' : step === 'lost'
+  const asksReason = conversation ? status === 'lost' : step === 'lost'
+  const showNext = !(conversation && losing)
+  const scheduling = showNext && step === 'follow_up'
+  const nextOptions = conversation
+    ? ([['follow_up', 'Follow up on a date'], ['none', 'Nothing scheduled']] as const)
+    : ([['follow_up', 'Follow up on a date'], ['none', 'Nothing scheduled'], ['lost', 'Mark as lost']] as const)
+
+  const missingDate = scheduling && !followUpOn
+  const missingReason = asksReason && !reason
   const missingDetail = outcome === 'other' && !outcomeDetail.trim()
+
+  const pickOutcome = (o: CallOutcome) => {
+    setOutcome(o)
+    if (o === 'wrong_number') {
+      setNext('lost')
+      setReason((r) => r ?? 'unreachable')
+    } else if (outcome === 'wrong_number' && next === 'lost' && reason === 'unreachable') {
+      // Undo the wrong-number preset rather than carry "lost" into an outcome nobody chose it for.
+      setNext('follow_up')
+      setReason(null)
+    } else if (o === 'answered' && next === 'lost') {
+      // "Mark as lost" is not offered after a conversation; the status list covers it there.
+      setNext('follow_up')
+    }
+  }
 
   const save = () => {
     setTouched(true)
     if (missingDate || missingReason || missingDetail) return
+    const said = note
+    const lost =
+      conversation && status === 'not_interested' ? { reason: 'not_interested' as const, note: said }
+      : losing && reason ? { reason, note: said }
+      : null
     const r = run((d, ctx) =>
       logCall(d, ctx, {
         leadId: lead.id,
         outcome,
         outcomeDetail,
-        note,
-        stage,
-        temperature,
-        followUpOn: next === 'follow_up' ? followUpOn : null,
+        note: said,
+        status: conversation && status && status !== 'lost' && status !== 'not_interested' ? status : null,
+        temperature: conversation ? temperature : null,
+        followUpOn: scheduling ? followUpOn : null,
+        followUpTime: scheduling && followUpTime ? followUpTime : null,
         completesFollowUpId: followUpId,
-        lost: next === 'lost' && reason ? { reason, note } : null,
+        lost,
       }),
     )
     setResult(r)
-    if (r.ok) onOpenChange(false)
+    if (!r.ok) return
+    onOpenChange(false)
+    const title = `Call with ${lead.name} saved`
+    if (lost) saved(title, { description: `${lead.name} is marked as lost.` })
+    else if (scheduling) followUpScheduled(title, followUpOn, followUpTime)
+    else saved(title)
   }
 
   return (
@@ -216,7 +303,7 @@ export function LogCallDialog({
       <FieldGroup>
         <FieldSet>
           <FieldLegend variant="label">How did the call go?</FieldLegend>
-          <RadioGroup value={outcome} onValueChange={(v) => setOutcome(v as CallOutcome)} className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-3">
+          <RadioGroup value={outcome} onValueChange={(v) => pickOutcome(CALL_OUTCOMES.find((o) => o === v) ?? 'answered')} className="grid gap-x-4 gap-y-3 md:grid-cols-2 lg:grid-cols-3">
             {CALL_OUTCOMES.map((o) => (
               <Field key={o} orientation="horizontal">
                 <RadioGroupItem value={o} id={`outcome-${o}`} />
@@ -243,59 +330,75 @@ export function LogCallDialog({
             <FieldDescription>{touched && missingDetail ? 'Say what happened, in a few words.' : 'A few words; it shows as the outcome in the call log.'}</FieldDescription>
           </Field>
         )}
-        <Field>
-          <FieldLabel htmlFor="call-note">What did they say?</FieldLabel>
-          <Textarea id="call-note" name="note" value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
-        </Field>
-        <div className="grid gap-4 md:grid-cols-2">
-          <Choice
-            id="call-stage"
-            label="Have they moved on?"
-            value={stage}
-            onChange={setStage}
-            noneLabel="No change"
-            options={[
-              { value: 'contacted', label: 'Spoke with them' },
-              { value: 'whatsapp', label: 'Joined the WhatsApp group' },
-            ]}
-          />
-          <Choice id="call-temp" label="How warm are they?" value={temperature} onChange={setTemperature} noneLabel="Not sure yet" options={opts(['hot', 'warm', 'cold'] as const, LABELS.temperature)} />
-        </div>
-        <FieldSet>
-          <FieldLegend variant="label">Next step</FieldLegend>
-          <RadioGroup value={next} onValueChange={(v) => setNext(v as typeof next)} className="flex flex-wrap gap-x-6 gap-y-3">
-            {(
-              [
-                ['follow_up', 'Follow up on a date'],
-                ['none', 'Nothing scheduled'],
-                ['lost', 'Mark as lost'],
-              ] as const
-            ).map(([v, l]) => (
-              <Field key={v} orientation="horizontal">
-                <RadioGroupItem value={v} id={`next-${v}`} />
-                <Label htmlFor={`next-${v}`} className="font-normal">
-                  {l}
-                </Label>
-              </Field>
-            ))}
-          </RadioGroup>
-        </FieldSet>
-        {next === 'follow_up' && (
-          <Field data-invalid={touched && missingDate}>
-            <FieldLabel htmlFor="call-follow">Follow up on</FieldLabel>
-            <Input
-              id="call-follow"
-              type="date"
-              min={todayOn()}
-              value={followUpOn}
-              onChange={(e) => setFollowUpOn(e.target.value)}
-              aria-invalid={touched && missingDate}
-              className="md:max-w-56"
+        {!conversation && (
+          <Field>
+            <FieldLabel htmlFor="call-note">Anything to add? (optional)</FieldLabel>
+            <Textarea
+              id="call-note"
+              name="note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={2}
+              placeholder={NOTE_HINT[outcome]}
             />
-            <FieldDescription>{touched && missingDate ? 'Pick a date, or choose "Nothing scheduled".' : 'It lands in their follow-up list on that day.'}</FieldDescription>
           </Field>
         )}
-        {next === 'lost' && (
+        {conversation && (
+          <>
+            <Field>
+              <FieldLabel htmlFor="call-note">What did they say?</FieldLabel>
+              <Textarea id="call-note" name="note" value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
+            </Field>
+            <div className="grid gap-4 md:grid-cols-2">
+              <Choice id="call-status" label="Lead Status Update" value={status} onChange={setStatus} noneLabel="No change" options={STATUS_CHOICES} />
+              {!losing && (
+                <Choice id="call-temp" label="How warm are they?" value={temperature} onChange={setTemperature} noneLabel="Not sure yet" options={opts(['hot', 'warm', 'cold'] as const, LABELS.temperature)} />
+              )}
+            </div>
+            {status === 'not_interested' && <FieldDescription>{`Saving marks ${lead.name} as lost, with "Not interested" as the reason. Their open follow-ups close.`}</FieldDescription>}
+          </>
+        )}
+        {showNext && !callback && (
+          <FieldSet>
+            <FieldLegend variant="label">Next step</FieldLegend>
+            <RadioGroup value={next} onValueChange={(v) => setNext(nextOptions.find(([o]) => o === v)?.[0] ?? 'follow_up')} className="flex flex-wrap gap-x-6 gap-y-3">
+              {nextOptions.map(([v, l]) => (
+                <Field key={v} orientation="horizontal">
+                  <RadioGroupItem value={v} id={`next-${v}`} />
+                  <Label htmlFor={`next-${v}`} className="font-normal">
+                    {l}
+                  </Label>
+                </Field>
+              ))}
+            </RadioGroup>
+          </FieldSet>
+        )}
+        {scheduling && (
+          <div className="grid gap-4 md:grid-cols-2">
+            <Field data-invalid={touched && missingDate}>
+              <FieldLabel htmlFor="call-follow">{callback ? 'Call them back on' : 'Follow up on'}</FieldLabel>
+              <Input
+                id="call-follow"
+                type="date"
+                min={todayOn()}
+                value={followUpOn}
+                onChange={(e) => setFollowUpOn(e.target.value)}
+                aria-invalid={touched && missingDate}
+              />
+              <FieldDescription>
+                {touched && missingDate
+                  ? callback ? 'Pick the day they asked for.' : 'Pick a date, or choose "Nothing scheduled".'
+                  : callback ? 'A follow-up is created for that day, so the call back is not forgotten.' : 'It lands in their follow-up list on that day.'}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="call-follow-time">{callback ? 'At the time they asked for (optional)' : 'At (optional)'}</FieldLabel>
+              <Input id="call-follow-time" type="time" value={followUpTime} onChange={(e) => setFollowUpTime(e.target.value)} />
+              <FieldDescription>{REMINDER_HINT}</FieldDescription>
+            </Field>
+          </div>
+        )}
+        {asksReason && (
           <Field data-invalid={touched && missingReason}>
             <Choice id="call-reason" label="Why are they lost?" value={reason} onChange={setReason} noneLabel="Choose a reason" options={opts(LOSS_REASONS, LABELS.loss)} />
             {touched && missingReason && <FieldDescription>Choose the reason; loss analysis is built from it.</FieldDescription>}
@@ -359,7 +462,9 @@ export function LeadDialog({
           occupation: occupation.trim() || null,
         }),)
       setResult(r)
-      if (r.ok) onOpenChange(false)
+      if (!r.ok) return
+      onOpenChange(false)
+      saved(`Changes to ${name.trim()} saved`)
       return
     }
     const r = run((d, ctx) =>
@@ -384,6 +489,7 @@ export function LeadDialog({
     setResult(r)
     if (r.ok) {
       onOpenChange(false)
+      saved(`${r.value.name} added to Leads`)
       onCreated?.(r.value)
     }
   }
@@ -481,7 +587,10 @@ export function usePaymentFields(lead: Lead, idPrefix = 'pay') {
   const { data } = useSales()
   const course = data.courses.find((c) => c.id === lead.courseId)
   const [kind, setKind] = useState<PaymentKind>('slot_fee')
-  const [amount, setAmount] = useState(course?.slotFee ? String(course.slotFee) : '')
+  // The slot fee is the course's, set in Settings; only a school fee is typed.
+  const fixedAmount = kind === 'slot_fee' ? course?.slotFee ?? null : null
+  const [typed, setTyped] = useState('')
+  const amount = fixedAmount !== null ? num(fixedAmount) : typed
   const [paidOn, setPaidOn] = useState(todayOn())
   const [reference, setReference] = useState('')
   // A school fee usually follows a slot fee that already named the start date.
@@ -504,18 +613,29 @@ export function usePaymentFields(lead: Lead, idPrefix = 'pay') {
         label="What is it for?"
         value={kind}
         onChange={(v) => {
-          const next = v ?? 'slot_fee'
-          setKind(next)
-          const fee = next === 'slot_fee' ? course?.slotFee : null
-          if (fee) setAmount(String(fee))
+          setKind(v ?? 'slot_fee')
         }}
         options={opts(['slot_fee', 'school_fee'] as const, LABELS.payment)}
       />
       <div className="grid gap-4 md:grid-cols-2">
         <Field data-invalid={touched && badAmount}>
           <FieldLabel htmlFor={`${idPrefix}-amount`}>Amount in naira</FieldLabel>
-          <Input id={`${idPrefix}-amount`} inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={touched && badAmount} />
-          <FieldDescription>{touched && badAmount ? 'Enter whole naira, for example 10000.' : kind === 'school_fee' && course?.schoolFee ? `Full school fee for ${course.name}: ₦${course.schoolFee.toLocaleString('en-NG')}` : ' '}</FieldDescription>
+          {fixedAmount !== null ? (
+            <Input id={`${idPrefix}-amount`} value={amount} readOnly disabled className="tabular-nums" />
+          ) : (
+            <MoneyInput id={`${idPrefix}-amount`} value={amount} onValueChange={setTyped} aria-invalid={touched && badAmount} />
+          )}
+          <FieldDescription>
+            {fixedAmount !== null
+              ? 'The slot fee, set in Settings.'
+              : touched && badAmount
+                ? 'Enter whole naira, for example 10,000.'
+                : kind === 'slot_fee'
+                  ? 'No slot fee is set for this course in Settings.'
+                  : course?.schoolFee
+                    ? `Full school fee for ${course.name}: ${money(course.schoolFee)}`
+                    : ' '}
+          </FieldDescription>
         </Field>
         <Field>
           <FieldLabel htmlFor={`${idPrefix}-date`}>Paid on</FieldLabel>
@@ -536,7 +656,7 @@ export function usePaymentFields(lead: Lead, idPrefix = 'pay') {
       </Field>
     </>
   )
-  return { fields, read }
+  return { fields, read, kind }
 }
 
 export function PaymentDialog({ lead, open, onOpenChange }: { lead: Lead; open: boolean; onOpenChange: (o: boolean) => void }) {
@@ -549,7 +669,9 @@ export function PaymentDialog({ lead, open, onOpenChange }: { lead: Lead; open: 
     if (!input) return
     const r = run((d, ctx) => recordPayment(d, ctx, input))
     setResult(r)
-    if (r.ok) onOpenChange(false)
+    if (!r.ok) return
+    onOpenChange(false)
+    saved(`${LABELS.payment[input.kind]} of ${money(input.amount)} recorded`, { description: `From ${lead.name}` })
   }
 
   return (
@@ -557,7 +679,11 @@ export function PaymentDialog({ lead, open, onOpenChange }: { lead: Lead; open: 
       open={open}
       onOpenChange={onOpenChange}
       title={`Record a payment from ${lead.name}`}
-      description="It counts as revenue once finance checks it against the bank statement."
+      description={
+        form.kind === 'slot_fee'
+          ? 'Record it once you have seen the money arrive. It counts as paid straight away.'
+          : 'It counts as revenue once finance checks it against the bank statement.'
+      }
       onSubmit={save}
       submitLabel="Record the payment"
     >
@@ -582,7 +708,9 @@ export function LostDialog({ lead, open, onOpenChange }: { lead: Lead; open: boo
     if (!reason) return
     const r = run((d, ctx) => markLost(d, ctx, lead.id, reason, note))
     setResult(r)
-    if (r.ok) onOpenChange(false)
+    if (!r.ok) return
+    onOpenChange(false)
+    saved(`${lead.name} marked as lost`, { description: LABELS.loss[reason] })
   }
   return (
     <DialogForm
@@ -610,15 +738,18 @@ export function LostDialog({ lead, open, onOpenChange }: { lead: Lead; open: boo
 export function FollowUpDialog({ lead, open, onOpenChange }: { lead: Lead; open: boolean; onOpenChange: (o: boolean) => void }) {
   const { run } = useSales()
   const [dueOn, setDueOn] = useState('')
+  const [dueTime, setDueTime] = useState('')
   const [note, setNote] = useState('')
   const [result, setResult] = useState<Result<unknown> | null>(null)
   const [touched, setTouched] = useState(false)
   const save = () => {
     setTouched(true)
     if (!dueOn) return
-    const r = run((d, ctx) => addFollowUp(d, ctx, lead.id, dueOn, note))
+    const r = run((d, ctx) => addFollowUp(d, ctx, lead.id, dueOn, dueTime || null, note))
     setResult(r)
-    if (r.ok) onOpenChange(false)
+    if (!r.ok) return
+    onOpenChange(false)
+    followUpScheduled(`Follow-up with ${lead.name} scheduled`, dueOn, dueTime)
   }
   return (
     <DialogForm
@@ -630,10 +761,17 @@ export function FollowUpDialog({ lead, open, onOpenChange }: { lead: Lead; open:
       submitLabel="Schedule it"
     >
       <FieldGroup>
-        <Field data-invalid={touched && !dueOn}>
-          <FieldLabel htmlFor="fu-date">Date</FieldLabel>
-          <Input id="fu-date" type="date" min={todayOn()} value={dueOn} onChange={(e) => setDueOn(e.target.value)} aria-invalid={touched && !dueOn} className="md:max-w-56" />
-        </Field>
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field data-invalid={touched && !dueOn}>
+            <FieldLabel htmlFor="fu-date">Date</FieldLabel>
+            <Input id="fu-date" type="date" min={todayOn()} value={dueOn} onChange={(e) => setDueOn(e.target.value)} aria-invalid={touched && !dueOn} />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="fu-time">At (optional)</FieldLabel>
+            <Input id="fu-time" type="time" value={dueTime} onChange={(e) => setDueTime(e.target.value)} />
+          </Field>
+        </div>
+        <FieldDescription>{REMINDER_HINT}</FieldDescription>
         <Field>
           <FieldLabel htmlFor="fu-note">What to do</FieldLabel>
           <Textarea id="fu-note" rows={2} placeholder="Send the payment plan" value={note} onChange={(e) => setNote(e.target.value)} />

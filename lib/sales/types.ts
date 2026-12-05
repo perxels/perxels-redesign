@@ -57,6 +57,14 @@ export type ManualStage = 'enquiry' | 'contacted' | 'whatsapp'
 
 export type Temperature = 'hot' | 'warm' | 'cold'
 
+/**
+ * Where a lead stands after the last conversation, set from "Log a call". Separate from the
+ * stage: stages track the pipeline (calls, the group, payments); this is what the lead said.
+ * "Not interested" and "Lost" are not statuses: choosing them marks the lead lost.
+ */
+export const LEAD_STATUSES = ['interested', 'considering', 'waiting_payment', 'not_ready', 'next_batch'] as const
+export type LeadStatus = (typeof LEAD_STATUSES)[number]
+
 // The qualifying questions on Perxels' enquiry form (the 2026 admission sheet). Each answer
 // is null when the lead was not asked or did not answer.
 
@@ -120,6 +128,8 @@ export interface Lead {
   touchpoints: Touchpoint[]
   assignedTo: string | null
   manualStage: ManualStage
+  /** Set by the last conversation logged; null until one sets it. */
+  status: LeadStatus | null
   temperature: Temperature | null
   readiness: Readiness | null
   affordability: Affordability | null
@@ -136,6 +146,7 @@ export interface Lead {
 
 export const CALL_OUTCOMES = [
   'answered',
+  'unable_to_talk',
   'no_answer',
   'busy',
   'switched_off',
@@ -162,6 +173,8 @@ export interface FollowUp {
   leadId: string
   assignedTo: string | null
   dueOn: string
+  /** Local time of day as HH:MM (24-hour), for reminders; null means any time on `dueOn`. */
+  dueTime: string | null
   note: string
   doneAt: string | null
   createdBy: string
@@ -217,15 +230,19 @@ export interface CrmEvent {
   title: string
   kind: 'masterclass' | 'webinar'
   date: string
+  /** Local start time as HH:MM (24-hour); null when not set. */
+  startTime: string | null
   mode: 'online' | 'physical'
+  /** Where it happens: an address, or the joining link for an online event; '' when not set. */
+  venue: string
   branchId: string | null
   courseId: string | null
 }
 
 /**
  * Someone signed up for a free masterclass or webinar. Attendees are kept apart from leads
- * (leads come from paid marketing), so they never count in lead figures. The phone is the
- * only link: it shows whether an attendee is, or later became, a lead and paid.
+ * (leads come from paid marketing), so they never count in lead figures. The phone or email
+ * is the only link: it shows whether an attendee is, or later became, a lead and paid.
  */
 export interface Registration {
   id: string
@@ -234,9 +251,90 @@ export interface Registration {
   /** Normalised the same way as a lead's phone, so the two can be matched. */
   phone: string
   email: string | null
+  /** The sign-up form's other answers, by column name, as the sheet had them. */
+  answers: Record<string, string>
   registeredAt: string
+  /** Set by the first logged call; older rows were ticked by hand with no call behind them. */
   called: boolean
   attended: boolean
+}
+
+/** A call to an attendee, logged like a lead call but counted apart from lead calls. */
+export interface EventCall {
+  id: string
+  registrationId: string
+  by: string
+  at: string
+  outcome: CallOutcome
+  /** What happened, in the caller's words, when none of the set outcomes fit; '' otherwise. */
+  outcomeDetail: string
+  note: string
+}
+
+/**
+ * What the database shares with event staff about a lead that has an attendee's phone or
+ * email, for leads the viewer may not be able to open (crm_attendee_leads). Read-only.
+ */
+export interface AttendeeLead {
+  id: string
+  phone: string
+  email: string | null
+  assignedTo: string | null
+  manualStage: ManualStage
+  courseId: string | null
+  source: Source
+  createdAt: string
+  lost: boolean
+}
+
+/** A verified payment by an AttendeeLead (crm_attendee_payments). Read-only. */
+export type AttendeePayment = Pick<Payment, 'id' | 'leadId' | 'kind' | 'amount' | 'paidOn'>
+
+/** A reusable masterclass or webinar email; `{{placeholders}}` are filled per person (lib/sales/email.ts). */
+export interface EmailTemplate {
+  id: string
+  name: string
+  subject: string
+  body: string
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * One email that went out to an attendee. Written only by the send API after Resend accepted
+ * it, so every row was sent. Read-only in the browser.
+ */
+export interface EventEmail {
+  id: string
+  eventId: string
+  /** Null once the attendee was removed; the name and address stay as sent. */
+  registrationId: string | null
+  toName: string
+  toEmail: string
+  /** As sent, with the placeholders filled. */
+  subject: string
+  templateId: string | null
+  sentBy: string
+  sentAt: string
+  /** Resend's id for the email, for looking it up in their dashboard. */
+  providerId: string | null
+}
+
+export type ContactChannel = 'call' | 'whatsapp'
+
+/**
+ * A tap on the CRM's Call or WhatsApp link, for exactly one lead or one attendee. Written
+ * straight to the database (not through actions) and read-only afterwards; `at` is the
+ * database's clock. Admins see everyone's, others only their own.
+ */
+export interface ContactTap {
+  id: string
+  by: string
+  at: string
+  channel: ContactChannel
+  leadId: string | null
+  registrationId: string | null
 }
 
 export type ActivityKind =
@@ -249,6 +347,7 @@ export type ActivityKind =
   | 'recovered'
   | 'touchpoint'
   | 'group'
+  | 'status'
 
 export interface Activity {
   id: string
@@ -320,12 +419,21 @@ export interface CrmData {
   expenses: Expense[]
   events: CrmEvent[]
   registrations: Registration[]
+  eventCalls: EventCall[]
   activities: Activity[]
   audit: AuditEntry[]
   groups: WhatsappGroup[]
   groupMembers: GroupMember[]
   /** Admins get everyone's; everyone else only their own. */
   staffDays: StaffDay[]
+  emailTemplates: EmailTemplate[]
+  // Loaded but never saved back by `run` (lib/sales/remote.ts leaves them out of saving):
+  // the first two come from database functions, the rest are written elsewhere.
+  attendeeLeads: AttendeeLead[]
+  attendeePayments: AttendeePayment[]
+  eventEmails: EventEmail[]
+  /** Admins get everyone's; everyone else only their own. */
+  contactTaps: ContactTap[]
 }
 
 export const LABELS = {
@@ -361,6 +469,13 @@ export const LABELS = {
     warm: 'Warm',
     cold: 'Cold',
   } satisfies Record<Temperature, string>,
+  leadStatus: {
+    interested: 'Interested',
+    considering: 'Considering',
+    waiting_payment: 'Waiting for payment',
+    not_ready: 'Not ready yet',
+    next_batch: 'Wants next batch',
+  } satisfies Record<LeadStatus, string>,
   readiness: {
     immediately: 'Immediately',
     two_weeks: 'In 2 weeks',
@@ -386,7 +501,8 @@ export const LABELS = {
     other: 'Other',
   } satisfies Record<LossReason, string>,
   outcome: {
-    answered: 'Answered',
+    answered: 'Answered – Conversation held',
+    unable_to_talk: 'Answered – Unable to talk',
     no_answer: 'No answer',
     busy: 'Busy',
     switched_off: 'Switched off',

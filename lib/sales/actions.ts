@@ -1,5 +1,7 @@
 import { can, type Capability } from './access'
+import { BODY_MAX, DAILY_EMAIL_LIMIT, MAX_TEMPLATES, NAME_MAX, SUBJECT_MAX, oneLine, unknownPlaceholders } from './email'
 import { normalizePhone } from './phone'
+import { TIME } from './reminders'
 import { canSeeLead, deriveStage, findDuplicatePayment, verifiedTotals } from './selectors'
 import {
   LABELS,
@@ -9,11 +11,13 @@ import {
   type CallOutcome,
   type CrmData,
   type CrmEvent,
+  type EmailTemplate,
   type Expense,
   type Campaign,
   type GroupMember,
   type Lead,
   type LossReason,
+  type LeadStatus,
   type ManualStage,
   type Payment,
   type PaymentKind,
@@ -41,9 +45,9 @@ export type ErrorCode =
   | 'duplicate_lead'
   | 'duplicate_payment'
   | 'duplicate_email'
-  | 'not_pending'
   | 'not_lost'
   | 'already_registered'
+  | 'event_has_attendees'
   | 'already_in_group'
   | 'stale'
   | 'save_failed'
@@ -51,6 +55,11 @@ export type ErrorCode =
   | 'invalid_login'
   | 'inactive'
   | 'weak_password'
+  | 'template_limit'
+  | 'unknown_placeholder'
+  | 'daily_limit'
+  | 'email_not_configured'
+  | 'email_failed'
 
 export type Result<T = undefined> =
   | { ok: true; value: T }
@@ -69,6 +78,9 @@ const id = () => crypto.randomUUID()
 function guard(ctx: Ctx, cap: Capability) {
   return can(ctx.actor.role, cap)
 }
+
+// Audit details are read as text in Team > Audit, so amounts are written grouped: ₦10,000.
+const naira = (n: number) => `₦${n.toLocaleString('en-NG')}`
 
 function audit(d: CrmData, ctx: Ctx, entity: AuditEntry['entity'], entityId: string, action: string, detail: string) {
   d.audit.unshift({ id: id(), at: ctx.now, by: ctx.actor.id, entity, entityId, action, detail })
@@ -149,6 +161,7 @@ export function addLead(d: CrmData, ctx: Ctx, input: LeadInput): Result<Lead> {
     touchpoints: [],
     assignedTo,
     manualStage: 'enquiry',
+    status: null,
     temperature: startingTemperature(input.readiness),
     readiness: input.readiness,
     affordability: input.affordability,
@@ -261,9 +274,12 @@ export interface CallInput {
   /** Required when the outcome is 'other'; ignored otherwise. */
   outcomeDetail: string
   note: string
-  stage: ManualStage | null
+  /** Only after a conversation ('answered'), like `temperature`; other outcomes are refused with either set. */
+  status: LeadStatus | null
   temperature: Temperature | null
   followUpOn: string | null
+  /** HH:MM on `followUpOn` for a reminder, or null for any time that day. */
+  followUpTime: string | null
   /** The follow-up this call answers; it is closed when the call is logged. */
   completesFollowUpId: string | null
   lost: { reason: LossReason; note: string } | null
@@ -274,40 +290,44 @@ export function logCall(d: CrmData, ctx: Ctx, input: CallInput): Result {
   if (!lead) return fail('not_found')
   const outcomeDetail = input.outcome === 'other' ? input.outcomeDetail.trim() : ''
   if (input.outcome === 'other' && !outcomeDetail) return fail('invalid')
+  // Where a lead stands and how warm they are can only be learnt by talking to them.
+  if (input.outcome !== 'answered' && (input.status || input.temperature)) return fail('invalid')
+  // They asked to be called back, so the call back has to land in someone's follow-up list.
+  if (input.outcome === 'callback_requested' && (!input.followUpOn || input.lost)) return fail('invalid')
   d.calls.push({ id: id(), leadId: lead.id, by: ctx.actor.id, at: ctx.now, outcome: input.outcome, outcomeDetail, note: input.note.trim() })
   if (input.completesFollowUpId) {
     const f = d.followUps.find((x) => x.id === input.completesFollowUpId && x.leadId === lead.id)
     if (f && !f.doneAt) f.doneAt = ctx.now
   }
   if (input.lost) return markLost(d, ctx, lead.id, input.lost.reason, input.lost.note)
-  const reachedStage = input.stage ?? (input.outcome === 'answered' && lead.manualStage === 'enquiry' ? 'contacted' : null)
-  if (reachedStage) setStage(d, ctx, lead.id, reachedStage)
+  // A conversation is what makes a lead contacted; "Answered – Unable to talk" is not one.
+  if (input.outcome === 'answered' && lead.manualStage === 'enquiry') setStage(d, ctx, lead.id, 'contacted')
+  if (input.status && input.status !== lead.status) {
+    lead.status = input.status
+    activity(d, ctx, lead.id, 'status', `Status: ${LABELS.leadStatus[input.status]}`)
+  }
   if (input.temperature) setTemperature(d, ctx, lead.id, input.temperature)
-  if (input.followUpOn) addFollowUp(d, ctx, lead.id, input.followUpOn, input.note)
+  if (input.followUpOn) return addFollowUp(d, ctx, lead.id, input.followUpOn, input.followUpTime, input.note)
   return ok(undefined)
 }
 
-export function addFollowUp(d: CrmData, ctx: Ctx, leadId: string, dueOn: string, note: string): Result {
+/** `dueTime` is HH:MM for a reminder at that time, or null for any time that day. */
+export function addFollowUp(d: CrmData, ctx: Ctx, leadId: string, dueOn: string, dueTime: string | null, note: string): Result {
   const lead = visibleLead(d, ctx, leadId)
   if (!lead) return fail('not_found')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn)) return fail('invalid')
+  if (dueTime !== null && !TIME.test(dueTime)) return fail('invalid')
   d.followUps.push({
     id: id(),
     leadId,
     assignedTo: lead.assignedTo ?? ctx.actor.id,
     dueOn,
+    dueTime,
     note: note.trim(),
     doneAt: null,
     createdBy: ctx.actor.id,
     createdAt: ctx.now,
   })
-  return ok(undefined)
-}
-
-export function setFollowUpDone(d: CrmData, ctx: Ctx, followUpId: string, done: boolean): Result {
-  const f = d.followUps.find((x) => x.id === followUpId)
-  if (!f || !visibleLead(d, ctx, f.leadId)) return fail('not_found')
-  f.doneAt = done ? ctx.now : null
   return ok(undefined)
 }
 
@@ -325,7 +345,11 @@ export interface PaymentInput {
 
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v)
 
-/** Every payment starts pending; only a verifier can make it count as revenue. */
+/**
+ * A payment counts as revenue as soon as it is recorded, signed by whoever recorded it: the
+ * client's rule is that staff confirm the transfer before logging it, so a second check only
+ * slowed them down. A slot fee is the course's slot fee from Settings, never another amount.
+ */
 export function recordPayment(d: CrmData, ctx: Ctx, input: PaymentInput): Result<Payment> {
   if (!guard(ctx, 'record_payment')) return fail('forbidden')
   if (!visibleLead(d, ctx, input.leadId)) return fail('not_found')
@@ -333,6 +357,8 @@ export function recordPayment(d: CrmData, ctx: Ctx, input: PaymentInput): Result
   if (!input.reference.trim()) return fail('invalid')
   if (input.courseStartsOn !== null && !isDay(input.courseStartsOn)) return fail('invalid')
   if (input.kind === 'slot_fee' && !input.courseStartsOn) return fail('invalid')
+  const slotFee = d.courses.find((c) => c.id === d.leads.find((l) => l.id === input.leadId)?.courseId)?.slotFee
+  if (input.kind === 'slot_fee' && slotFee != null && input.amount !== slotFee) return fail('invalid')
   const dup = findDuplicatePayment(d.payments, input)
   if (dup) return fail('duplicate_payment', dup.existing.id)
   const payment: Payment = {
@@ -340,36 +366,16 @@ export function recordPayment(d: CrmData, ctx: Ctx, input: PaymentInput): Result
     ...input,
     reference: input.reference.trim(),
     cohort: null,
-    status: 'pending',
+    status: 'verified',
     recordedBy: ctx.actor.id,
     recordedAt: ctx.now,
-    reviewedBy: null,
-    reviewedAt: null,
+    reviewedBy: ctx.actor.id,
+    reviewedAt: ctx.now,
     rejectReason: '',
   }
   d.payments.push(payment)
-  audit(d, ctx, 'payment', payment.id, 'recorded', `${LABELS.payment[input.kind]} ${input.amount} ref ${payment.reference}`)
+  audit(d, ctx, 'payment', payment.id, 'recorded', `${LABELS.payment[input.kind]} ${naira(input.amount)} ref ${payment.reference}`)
   return ok(payment)
-}
-
-export function reviewPayment(
-  d: CrmData,
-  ctx: Ctx,
-  paymentId: string,
-  decision: 'verified' | 'rejected',
-  reason: string,
-): Result {
-  if (!guard(ctx, 'verify_payment')) return fail('forbidden')
-  const p = d.payments.find((x) => x.id === paymentId)
-  if (!p) return fail('not_found')
-  if (p.status !== 'pending') return fail('not_pending')
-  if (decision === 'rejected' && !reason.trim()) return fail('invalid')
-  p.status = decision
-  p.reviewedBy = ctx.actor.id
-  p.reviewedAt = ctx.now
-  p.rejectReason = decision === 'rejected' ? reason.trim() : ''
-  audit(d, ctx, 'payment', p.id, decision, decision === 'rejected' ? reason.trim() : `${p.amount}`)
-  return ok(undefined)
 }
 
 // WhatsApp groups ------------------------------------------------------------------
@@ -487,31 +493,69 @@ export function addExpense(
   if (!Number.isInteger(input.amount) || input.amount <= 0) return fail('invalid')
   const expense: Expense = { ...input, id: id(), recordedBy: ctx.actor.id, recordedAt: ctx.now }
   d.expenses.push(expense)
-  audit(d, ctx, 'expense', expense.id, 'recorded', `${LABELS.source[input.platform]} ${input.amount}`)
+  audit(d, ctx, 'expense', expense.id, 'recorded', `${LABELS.source[input.platform]} ${naira(input.amount)}`)
   return ok(undefined)
 }
 
 // Events ---------------------------------------------------------------------
 
-export function addEvent(d: CrmData, ctx: Ctx, input: Omit<CrmEvent, 'id'>): Result<CrmEvent> {
+export type EventInput = Omit<CrmEvent, 'id'>
+
+/** The fields as they will be stored, or null when something required is missing or malformed. */
+function cleanEvent(d: CrmData, input: EventInput): EventInput | null {
+  const title = input.title.trim()
+  if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return null
+  if (input.startTime !== null && !TIME.test(input.startTime)) return null
+  // An in-person event happens at a branch; online ones belong to none.
+  const branchId = input.mode === 'physical' ? input.branchId : null
+  if (input.mode === 'physical' && d.branches.length > 0 && !d.branches.some((b) => b.id === branchId)) return null
+  return { ...input, title, branchId, venue: input.venue.trim() }
+}
+
+export function addEvent(d: CrmData, ctx: Ctx, input: EventInput): Result<CrmEvent> {
   if (!guard(ctx, 'manage_events')) return fail('forbidden')
-  if (!input.title.trim() || !input.date) return fail('invalid')
-  const event = { ...input, title: input.title.trim(), id: id() }
+  const clean = cleanEvent(d, input)
+  if (!clean) return fail('invalid')
+  const event = { ...clean, id: id() }
   d.events.push(event)
   return ok(event)
+}
+
+export function updateEvent(d: CrmData, ctx: Ctx, eventId: string, input: EventInput): Result {
+  if (!guard(ctx, 'manage_events')) return fail('forbidden')
+  const event = d.events.find((e) => e.id === eventId)
+  if (!event) return fail('not_found')
+  const clean = cleanEvent(d, input)
+  if (!clean) return fail('invalid')
+  Object.assign(event, clean)
+  return ok(undefined)
+}
+
+/** Only an event nobody has registered for can go, so no attendee is ever lost with it. */
+export function deleteEvent(d: CrmData, ctx: Ctx, eventId: string): Result {
+  if (!guard(ctx, 'manage_events')) return fail('forbidden')
+  if (!d.events.some((e) => e.id === eventId)) return fail('not_found')
+  if (d.registrations.some((r) => r.eventId === eventId)) return fail('event_has_attendees')
+  d.events = d.events.filter((e) => e.id !== eventId)
+  return ok(undefined)
 }
 
 export interface AttendeeInput {
   name: string
   phone: string
   email: string | null
+  /** The sign-up form's other answers, by column name. */
+  answers?: Record<string, string>
 }
+
+const cleanEmail = (email: string | null) => email?.trim().toLowerCase() || null
 
 /**
  * Signs someone up for a free event. Attendees never become leads here, so masterclass sign-ups
  * stay out of every lead figure; one phone can register once per event.
  */
 export function registerForEvent(d: CrmData, ctx: Ctx, eventId: string, input: AttendeeInput): Result<Registration> {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
   if (!d.events.some((e) => e.id === eventId)) return fail('not_found')
   const phone = normalizePhone(input.phone)
   if (!phone) return fail('invalid_phone')
@@ -522,7 +566,8 @@ export function registerForEvent(d: CrmData, ctx: Ctx, eventId: string, input: A
     eventId,
     name: input.name.trim(),
     phone,
-    email: input.email?.trim().toLowerCase() || null,
+    email: cleanEmail(input.email),
+    answers: input.answers ?? {},
     registeredAt: ctx.now,
     called: false,
     attended: false,
@@ -531,16 +576,122 @@ export function registerForEvent(d: CrmData, ctx: Ctx, eventId: string, input: A
   return ok(reg)
 }
 
-export function setRegistration(
-  d: CrmData,
-  ctx: Ctx,
-  registrationId: string,
-  patch: Partial<{ called: boolean; attended: boolean }>,
-): Result {
+/** Fixes a mistyped name, phone or email; the phone is what links an attendee to a lead. */
+export function updateAttendee(d: CrmData, ctx: Ctx, registrationId: string, input: Omit<AttendeeInput, 'answers'>): Result {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
   const r = d.registrations.find((x) => x.id === registrationId)
   if (!r) return fail('not_found')
-  Object.assign(r, patch)
+  const phone = normalizePhone(input.phone)
+  if (!phone) return fail('invalid_phone')
+  if (!input.name.trim()) return fail('invalid')
+  if (d.registrations.some((x) => x.id !== r.id && x.eventId === r.eventId && x.phone === phone)) return fail('already_registered')
+  Object.assign(r, { name: input.name.trim(), phone, email: cleanEmail(input.email) })
   return ok(undefined)
+}
+
+/** For a wrong entry. The database removes the attendee's logged calls with them. */
+export function removeAttendee(d: CrmData, ctx: Ctx, registrationId: string): Result {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
+  if (!d.registrations.some((x) => x.id === registrationId)) return fail('not_found')
+  d.registrations = d.registrations.filter((x) => x.id !== registrationId)
+  return ok(undefined)
+}
+
+export function setAttended(d: CrmData, ctx: Ctx, registrationId: string, attended: boolean): Result {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
+  const r = d.registrations.find((x) => x.id === registrationId)
+  if (!r) return fail('not_found')
+  r.attended = attended
+  return ok(undefined)
+}
+
+export interface AttendeeCallInput {
+  outcome: CallOutcome
+  outcomeDetail: string
+  note: string
+}
+
+export function logAttendeeCall(d: CrmData, ctx: Ctx, registrationId: string, input: AttendeeCallInput): Result {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
+  const r = d.registrations.find((x) => x.id === registrationId)
+  if (!r) return fail('not_found')
+  const outcomeDetail = input.outcome === 'other' ? input.outcomeDetail.trim() : ''
+  if (input.outcome === 'other' && !outcomeDetail) return fail('invalid')
+  d.eventCalls.push({ id: id(), registrationId, by: ctx.actor.id, at: ctx.now, outcome: input.outcome, outcomeDetail, note: input.note.trim() })
+  r.called = true
+  return ok(undefined)
+}
+
+/**
+ * Turns an interested attendee into a lead, on purpose and one at a time: sign-ups never become
+ * leads by themselves. Refused when the attendee already is a lead by phone or email, including
+ * a colleague's lead the actor cannot open. A telemarketer owns the lead they make (addLead).
+ */
+export function makeLeadFromAttendee(d: CrmData, ctx: Ctx, registrationId: string): Result<Lead> {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
+  const r = d.registrations.find((x) => x.id === registrationId)
+  const event = r && d.events.find((e) => e.id === r.eventId)
+  if (!r || !event) return fail('not_found')
+  const email = cleanEmail(r.email)
+  const known = d.attendeeLeads.find((a) => a.phone === r.phone || (!!email && cleanEmail(a.email) === email))
+  if (known) return fail('duplicate_lead', known.id)
+  return addLead(d, ctx, {
+    name: r.name,
+    phone: r.phone,
+    email: r.email,
+    courseId: event.courseId,
+    branchId: event.branchId,
+    source: 'event',
+    campaignId: null,
+    assignedTo: null,
+    cohort: null,
+    enquiredAt: ctx.now,
+    notes: `From ${event.title} (${event.date})`,
+    readiness: null,
+    affordability: null,
+    paymentPlan: null,
+    occupation: null,
+  })
+}
+
+export interface AttendanceSummary {
+  marked: number
+  added: number
+  skipped: number
+}
+
+/**
+ * Saves a reviewed attendance sheet: ticks the matched attendees and registers, as attended,
+ * the people who came without signing up. Someone already registered is skipped, not doubled.
+ */
+export function saveAttendance(
+  d: CrmData,
+  ctx: Ctx,
+  eventId: string,
+  input: { registrationIds: string[]; add: AttendeeInput[] },
+): Result<AttendanceSummary> {
+  if (!guard(ctx, 'manage_attendees')) return fail('forbidden')
+  if (!d.events.some((e) => e.id === eventId)) return fail('not_found')
+  const summary: AttendanceSummary = { marked: 0, added: 0, skipped: 0 }
+  for (const regId of Array.from(new Set(input.registrationIds))) {
+    const r = d.registrations.find((x) => x.id === regId && x.eventId === eventId)
+    if (!r) {
+      summary.skipped++
+      continue
+    }
+    r.attended = true
+    summary.marked++
+  }
+  for (const person of input.add) {
+    const r = registerForEvent(d, ctx, eventId, person)
+    if (!r.ok) {
+      summary.skipped++
+      continue
+    }
+    r.value.attended = true
+    summary.added++
+  }
+  return ok(summary)
 }
 
 // Staff and settings ------------------------------------------------------------
@@ -624,7 +775,7 @@ export function saveCourse(
   const existing = course.id ? d.courses.find((c) => c.id === course.id) : null
   if (existing) Object.assign(existing, { ...course, id: existing.id, name: course.name.trim() })
   else d.courses.push({ ...course, id: id(), name: course.name.trim() })
-  audit(d, ctx, 'settings', course.id ?? 'new', 'course saved', `${course.name} slot ${course.slotFee} school ${course.schoolFee}`)
+  audit(d, ctx, 'settings', course.id ?? 'new', 'course saved', `${course.name} slot ${course.slotFee === null ? 'not set' : naira(course.slotFee)} school ${course.schoolFee === null ? 'not set' : naira(course.schoolFee)}`)
   return ok(undefined)
 }
 
@@ -637,6 +788,42 @@ export function saveBranch(d: CrmData, ctx: Ctx, branch: { id: string | null; na
   return ok(undefined)
 }
 
+// Email templates ----------------------------------------------------------------
+
+export interface TemplateInput {
+  name: string
+  subject: string
+  body: string
+}
+
+/** Creates (templateId null) or edits a template. At most MAX_TEMPLATES; the database holds the same limit. */
+export function saveEmailTemplate(d: CrmData, ctx: Ctx, templateId: string | null, input: TemplateInput): Result<EmailTemplate> {
+  if (!guard(ctx, 'manage_email_templates')) return fail('forbidden')
+  const name = input.name.trim()
+  const subject = oneLine(input.subject)
+  const body = input.body.trim()
+  if (!name || !subject || !body || name.length > NAME_MAX || subject.length > SUBJECT_MAX || body.length > BODY_MAX) return fail('invalid')
+  if (unknownPlaceholders(`${subject}\n${body}`).length > 0) return fail('unknown_placeholder')
+  if (templateId) {
+    const t = d.emailTemplates.find((x) => x.id === templateId)
+    if (!t) return fail('not_found')
+    Object.assign(t, { name, subject, body, updatedAt: ctx.now })
+    return ok(t)
+  }
+  if (d.emailTemplates.length >= MAX_TEMPLATES) return fail('template_limit')
+  const t: EmailTemplate = { id: id(), name, subject, body, createdBy: ctx.actor.id, createdAt: ctx.now, updatedAt: ctx.now }
+  d.emailTemplates.push(t)
+  return ok(t)
+}
+
+/** Emails already sent from it keep their record; only the link back to the template is cleared. */
+export function deleteEmailTemplate(d: CrmData, ctx: Ctx, templateId: string): Result {
+  if (!guard(ctx, 'manage_email_templates')) return fail('forbidden')
+  if (!d.emailTemplates.some((t) => t.id === templateId)) return fail('not_found')
+  d.emailTemplates = d.emailTemplates.filter((t) => t.id !== templateId)
+  return ok(undefined)
+}
+
 export const ERROR_TEXT: Record<ErrorCode, string> = {
   forbidden: 'Your role cannot do this. Ask an admin.',
   not_found: 'That record no longer exists, or it is outside what you can see.',
@@ -645,9 +832,9 @@ export const ERROR_TEXT: Record<ErrorCode, string> = {
   duplicate_lead: 'This person is already a lead (same phone number or email).',
   duplicate_payment: 'This payment is already recorded.',
   duplicate_email: 'Someone on the team already uses this email.',
-  not_pending: 'This payment was already reviewed.',
   not_lost: 'This lead is not marked as lost.',
   already_registered: 'Someone with this phone number is already registered for the event.',
+  event_has_attendees: 'This event has people registered. Remove them first, or keep the event.',
   already_in_group: 'This lead is already in that group.',
   stale: 'Someone else changed this record first. The page now shows the latest version.',
   save_failed: 'The change could not be saved. Check your connection, then try again.',
@@ -655,4 +842,9 @@ export const ERROR_TEXT: Record<ErrorCode, string> = {
   invalid_login: 'That email and password do not match an account.',
   inactive: 'This account is deactivated. Ask an admin to reactivate it.',
   weak_password: `Passwords need at least ${MIN_PASSWORD} characters.`,
+  template_limit: `There can be ${MAX_TEMPLATES} templates at most. Edit or delete one first.`,
+  unknown_placeholder: 'A {{placeholder}} in the text is not one of the listed ones. Fix the spelling or remove it.',
+  daily_limit: `That would go over the email limit of ${DAILY_EMAIL_LIMIT} in 24 hours. Send to fewer people, or wait and send the rest later.`,
+  email_not_configured: 'Email sending is not set up on the server yet. Ask whoever runs the website to add the Resend settings.',
+  email_failed: 'The email service refused the send, so nothing went out. Try again in a minute.',
 }

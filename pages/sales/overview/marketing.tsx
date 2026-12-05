@@ -9,7 +9,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
 import { day, money, num, todayOn } from '@/features/sales/format'
-import { EmptyState, FigureRow, useNames } from '@/features/sales/parts'
+import { saved } from '@/features/sales/feedback'
+import { EmptyState, FigureRow, MoneyInput, useNames } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
 import { can } from '@/lib/sales/access'
 import { ERROR_TEXT, addCampaign, addExpense, type Result } from '@/lib/sales/actions'
@@ -55,7 +56,9 @@ function CampaignDialog({ onClose }: { onClose: () => void }) {
     e.preventDefault()
     const r = run((d, ctx) => addCampaign(d, ctx, { name, platform: (platform as Source) ?? 'other', courseId, branchId, startsOn }))
     setResult(r)
-    if (r.ok) onClose()
+    if (!r.ok) return
+    onClose()
+    saved(`${name.trim()} campaign added`)
   }
   return (
     <Dialog open onOpenChange={onClose}>
@@ -123,7 +126,9 @@ function ExpenseDialog({ onClose }: { onClose: () => void }) {
       }),
     )
     setResult(r)
-    if (r.ok) onClose()
+    if (!r.ok) return
+    onClose()
+    saved(`Spend of ${money(value)} recorded`, { description: campaign ? `For ${campaign.name}` : undefined })
   }
   return (
     <Dialog open onOpenChange={onClose}>
@@ -138,8 +143,8 @@ function ExpenseDialog({ onClose }: { onClose: () => void }) {
             <div className="grid gap-4 md:grid-cols-2">
               <Field data-invalid={result?.ok === false}>
                 <FieldLabel htmlFor="e-amount">Amount in naira</FieldLabel>
-                <Input id="e-amount" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={result?.ok === false} />
-                <FieldDescription>Whole naira, for example 50000.</FieldDescription>
+                <MoneyInput id="e-amount" value={amount} onValueChange={setAmount} aria-invalid={result?.ok === false} />
+                <FieldDescription>Whole naira, for example 50,000.</FieldDescription>
               </Field>
               <Field>
                 <FieldLabel htmlFor="e-date">Spent on</FieldLabel>

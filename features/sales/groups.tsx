@@ -13,9 +13,10 @@ import { addGroupMember, recordPayment, saveGroup, updateGroupMember, updateLead
 import { SLOT_FEE_WINDOW_HOURS, feesByLead, slotStatus, type SchoolRow, type SlotStatus } from '@/lib/sales/attention'
 import { canSeeLead } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
-import { LABELS, type GroupMember, type Lead, type WhatsappGroup } from '@/lib/sales/types'
+import { LABELS, type GroupMember, type Lead, type PaymentKind, type WhatsappGroup } from '@/lib/sales/types'
 import { Choice, DialogForm, FormError, usePaymentFields } from './dialogs'
-import { dayTime } from './format'
+import { saved } from './feedback'
+import { dayTime, money } from './format'
 
 // WhatsApp groups: the badges that say where each member stands, and the forms for
 // groups and members. A member's phone, location and payments are read from (and
@@ -97,6 +98,7 @@ export function GroupDialog({ group, onClose, onSaved }: { group?: WhatsappGroup
     const r = run((d, ctx) => saveGroup(d, ctx, group?.id ?? null, { name, courseId, branchId, inviteLink }))
     setResult(r)
     if (r.ok) {
+      saved(group ? `Changes to ${r.value.name} saved` : `${r.value.name} created`)
       onSaved?.(r.value)
       onClose()
     }
@@ -185,8 +187,9 @@ type ReadPayment = () => PaymentInput | null
  * Payment fields for a lead, mounted only once a lead is chosen so they start from that
  * lead's course. The parent reads them through `reader` when the form is saved.
  */
-function PaymentNow({ lead, reader }: { lead: Lead; reader: MutableRefObject<ReadPayment | null> }) {
+function PaymentNow({ lead, reader, onKind }: { lead: Lead; reader: MutableRefObject<ReadPayment | null>; onKind: (kind: PaymentKind) => void }) {
   const form = usePaymentFields(lead, 'member-pay')
+  useEffect(() => onKind(form.kind), [form.kind, onKind])
   useEffect(() => {
     reader.current = form.read
   })
@@ -202,7 +205,7 @@ function PaymentNow({ lead, reader }: { lead: Lead; reader: MutableRefObject<Rea
 /**
  * Adds a lead to a group, or edits a membership. Phone and payment status are read from the
  * lead; changing the location updates the lead itself; a payment ticked here is recorded as an
- * ordinary pending payment, so it appears everywhere payments do.
+ * ordinary payment (see recordPayment), so it appears everywhere payments do.
  */
 export function MemberDialog({
   group,
@@ -228,6 +231,7 @@ export function MemberDialog({
   const [leadComment, setLeadComment] = useState(member?.leadComment ?? '')
   const [staffNote, setStaffNote] = useState(member?.staffNote ?? '')
   const [paying, setPaying] = useState(false)
+  const [payKind, setPayKind] = useState<PaymentKind>('slot_fee')
   const readPayment = useRef<ReadPayment | null>(null)
   const [touched, setTouched] = useState(false)
   const [result, setResult] = useState<Result<unknown> | null>(null)
@@ -265,7 +269,12 @@ export function MemberDialog({
       return recordPayment(d, ctx, payment)
     })
     setResult(r)
-    if (r.ok) onClose()
+    if (!r.ok) return
+    onClose()
+    const groupName = group?.name ?? data.groups.find((g) => g.id === groupId)?.name ?? 'the group'
+    saved(member ? `Changes to ${lead.name} saved` : `${lead.name} added to ${groupName}`, {
+      description: payment ? `${LABELS.payment[payment.kind]} of ${money(payment.amount)} recorded` : undefined,
+    })
   }
 
   const title = member && lead ? `${lead.name} in ${group?.name ?? 'the group'}` : group ? `Add someone to ${group.name}` : `Add ${lead?.name ?? 'a lead'} to a WhatsApp group`
@@ -329,17 +338,22 @@ export function MemberDialog({
             {paying && (
               <FieldSet className="rounded-lg border p-4">
                 <FieldLegend variant="label">{`Payment from ${lead.name}`}</FieldLegend>
-                <PaymentNow key={lead.id} lead={lead} reader={readPayment} />
+                <PaymentNow key={lead.id} lead={lead} reader={readPayment} onKind={setPayKind} />
               </FieldSet>
             )}
-            <Field>
-              <FieldLabel htmlFor="m-lead-comment">What they said</FieldLabel>
-              <Textarea id="m-lead-comment" rows={2} placeholder="Will pay on Friday after salary" value={leadComment} onChange={(e) => setLeadComment(e.target.value)} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="m-staff-note">{`${LABELS.role.sales} note (optional)`}</FieldLabel>
-              <Textarea id="m-staff-note" rows={2} placeholder="Sent the account details; follow up tomorrow" value={staffNote} onChange={(e) => setStaffNote(e.target.value)} />
-            </Field>
+            {/* Notes explain why someone has not paid yet; a slot fee paid now leaves nothing to explain. */}
+            {!(paying && payKind === 'slot_fee') && (
+              <>
+                <Field>
+                  <FieldLabel htmlFor="m-lead-comment">What they said</FieldLabel>
+                  <Textarea id="m-lead-comment" rows={2} placeholder="Will pay on Friday after salary" value={leadComment} onChange={(e) => setLeadComment(e.target.value)} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="m-staff-note">{`${LABELS.role.sales} note (optional)`}</FieldLabel>
+                  <Textarea id="m-staff-note" rows={2} placeholder="Sent the account details; follow up tomorrow" value={staffNote} onChange={(e) => setStaffNote(e.target.value)} />
+                </Field>
+              </>
+            )}
           </>
         )}
         <FormError result={result} hrefFor={(ref) => (data.groupMembers.some((m) => m.id === ref) ? `/sales/leads/groups/${groupId}` : `/sales/leads/${ref}`)} />

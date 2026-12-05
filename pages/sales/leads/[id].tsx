@@ -1,4 +1,4 @@
-import { ArrowLeftIcon, EllipsisIcon, MessageCircleIcon, PhoneIcon } from 'lucide-react'
+import { EllipsisIcon, MessageCircleIcon, PhoneIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
@@ -17,14 +17,16 @@ import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { AppShell, signedIn } from '@/features/sales/Shell'
 import { FollowUpDialog, LeadDialog, LogCallDialog, LostDialog, PaymentDialog } from '@/features/sales/dialogs'
+import { report } from '@/features/sales/feedback'
 import { MemberDialog, SlotBadge } from '@/features/sales/groups'
 import { useNow } from '@/features/sales/use-now'
-import { day, dayTime, dueLabel, money, outcomeText, todayOn } from '@/features/sales/format'
+import { ContactLink } from '@/features/sales/ContactLink'
+import { day, dayTime, dueText, money, outcomeText, todayOn } from '@/features/sales/format'
 import { EmptyState, JourneyRail, PaymentStatusBadge, Section, TemperatureBadge, useNames } from '@/features/sales/parts'
 import { can, canSee } from '@/lib/sales/access'
-import { ERROR_TEXT, addNote, assignLead, recoverLead, setFollowUpDone, setTemperature } from '@/lib/sales/actions'
-import { whatsappLink } from '@/lib/sales/phone'
+import { ERROR_TEXT, addNote, assignLead, recoverLead, setTemperature } from '@/lib/sales/actions'
 import { feesByLead, slotStatus } from '@/lib/sales/attention'
+import { byDue } from '@/lib/sales/reminders'
 import { canSeeLead } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, type Temperature } from '@/lib/sales/types'
@@ -44,6 +46,8 @@ function LeadProfile() {
   const viewer = useViewer()
   const names = useNames()
   const [dialog, setDialog] = useState<Dialog>(null)
+  // The follow-up a call is being logged against, when it was opened from that follow-up's row.
+  const [callFor, setCallFor] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [noteError, setNoteError] = useState('')
   const now = useNow()
@@ -89,10 +93,10 @@ function LeadProfile() {
 
   const stage = ix.stageOf(lead)
   const payments = data.payments.filter((p) => p.leadId === lead.id).sort((a, b) => b.paidOn.localeCompare(a.paidOn))
-  const followUps = data.followUps.filter((f) => f.leadId === lead.id).sort((a, b) => a.dueOn.localeCompare(b.dueOn))
+  const followUps = data.followUps.filter((f) => f.leadId === lead.id).sort(byDue)
   const open = followUps.filter((f) => !f.doneAt)
-  // Attendees are kept apart from leads; the shared phone is the only link.
-  const regs = data.registrations.filter((r) => r.phone === lead.phone)
+  // Attendees are kept apart from leads; a shared phone or email is the only link.
+  const regs = data.registrations.filter((r) => ix.linkOf(r)?.lead.id === lead.id)
   const paid = ix.paid.get(lead.id)
   const fee = lead.courseId ? ix.courseById.get(lead.courseId)?.schoolFee ?? null : null
   const sellers = data.staff.filter((s) => s.active && s.role === 'sales')
@@ -119,7 +123,14 @@ function LeadProfile() {
   }
 
   const details: [string, ReactNode][] = [
-    ['Phone', <a key="p" className="tabular-nums underline-offset-4 hover:underline" href={`tel:${lead.phone}`}>{lead.phone}</a>],
+    // Set by "Lead Status Update" when a conversation is logged.
+    ['Status', lead.status ? LABELS.leadStatus[lead.status] : <span className="text-muted-foreground">Not set yet</span>],
+    [
+      'Phone',
+      <ContactLink key="p" channel="call" phone={lead.phone} contact={{ leadId: lead.id }} className="tabular-nums underline-offset-4 hover:underline">
+        {lead.phone}
+      </ContactLink>,
+    ],
     ['Email', lead.email ? <span key="e" className="break-all">{lead.email}</span> : <span className="text-muted-foreground">Not given</span>],
     ['Course', names.course(lead.courseId)],
     ['Preferred branch', names.branch(lead.branchId)],
@@ -151,16 +162,16 @@ function LeadProfile() {
       actions={
         <>
           <Button asChild variant="outline">
-            <a href={whatsappLink(lead.phone)} target="_blank" rel="noreferrer">
+            <ContactLink channel="whatsapp" phone={lead.phone} contact={{ leadId: lead.id }}>
               <MessageCircleIcon data-icon="inline-start" />
               WhatsApp
-            </a>
+            </ContactLink>
           </Button>
           <Button asChild variant="outline">
-            <a href={`tel:${lead.phone}`}>
+            <ContactLink channel="call" phone={lead.phone} contact={{ leadId: lead.id }}>
               <PhoneIcon data-icon="inline-start" />
               Call
-            </a>
+            </ContactLink>
           </Button>
           {!lead.loss && (
             <Button type="button" onClick={() => setDialog('call')}>
@@ -191,10 +202,6 @@ function LeadProfile() {
       }
       toolbar={
         <div className="flex flex-col gap-5">
-          <Link href="/sales/leads" className="order-first -my-1 inline-flex w-fit items-center gap-1.5 py-1 text-sm text-muted-foreground hover:text-foreground">
-            <ArrowLeftIcon className="size-4" aria-hidden="true" />
-            All leads
-          </Link>
           <JourneyRail stage={stage} lost={!!lead.loss} size="lg" />
         </div>
       }
@@ -206,7 +213,7 @@ function LeadProfile() {
             {`They had reached ${LABELS.stage[lead.loss.stage].toLowerCase()}.`} {lead.loss.note}
           </AlertDescription>
           <AlertAction>
-            <Button type="button" size="sm" variant="outline" onClick={() => run((d, ctx) => recoverLead(d, ctx, lead.id))}>
+            <Button type="button" size="sm" variant="outline" onClick={() => report(run((d, ctx) => recoverLead(d, ctx, lead.id)), `${lead.name} reactivated`)}>
               Reactivate
             </Button>
           </AlertAction>
@@ -227,7 +234,7 @@ function LeadProfile() {
             <dd>
               <Select
                 value={lead.temperature ?? 'none'}
-                onValueChange={(v) => run((d, ctx) => setTemperature(d, ctx, lead.id, v === 'none' ? null : (v as Temperature)))}
+                onValueChange={(v) => report(run((d, ctx) => setTemperature(d, ctx, lead.id, v === 'none' ? null : (v as Temperature))))}
               >
                 <SelectTrigger size="sm" aria-label="Temperature" className="max-w-full bg-background">
                   <SelectValue>
@@ -249,7 +256,12 @@ function LeadProfile() {
             <dt className="self-center text-muted-foreground">Telemarketer</dt>
             <dd>
               {can(viewer.role, 'assign_leads') ? (
-                <Select value={lead.assignedTo ?? 'none'} onValueChange={(v) => run((d, ctx) => assignLead(d, ctx, lead.id, v === 'none' ? null : v))}>
+                <Select value={lead.assignedTo ?? 'none'} onValueChange={(v) =>
+                    report(
+                      run((d, ctx) => assignLead(d, ctx, lead.id, v === 'none' ? null : v)),
+                      v === 'none' ? `${lead.name} unassigned` : `${lead.name} assigned to ${sellers.find((s) => s.id === v)?.name ?? 'them'}`,
+                    )
+                  }>
                   <SelectTrigger size="sm" aria-label="Telemarketer" className="w-full bg-background">
                     <SelectValue />
                   </SelectTrigger>
@@ -338,11 +350,20 @@ function LeadProfile() {
                 {open.map((f) => (
                   <li key={f.id} className="flex items-start justify-between gap-3">
                     <span className="min-w-0">
-                      <span className={f.dueOn < today ? 'block text-destructive' : 'block'}>{dueLabel(f.dueOn, today)}</span>
+                      <span className={f.dueOn < today ? 'block text-destructive' : 'block'}>{dueText(f, today)}</span>
                       {f.note && <span className="block text-muted-foreground">{f.note}</span>}
                     </span>
-                    <Button type="button" size="sm" variant="outline" onClick={() => run((d, ctx) => setFollowUpDone(d, ctx, f.id, true))}>
-                      Done
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => {
+                        setCallFor(f.id)
+                        setDialog('call')
+                      }}
+                    >
+                      Log a call
                     </Button>
                   </li>
                 ))}
@@ -428,7 +449,17 @@ function LeadProfile() {
         </Section>
       </div>
 
-      {dialog === 'call' && <LogCallDialog lead={lead} open onOpenChange={() => setDialog(null)} followUpId={open[0] && open[0].dueOn <= today ? open[0].id : null} />}
+      {dialog === 'call' && (
+        <LogCallDialog
+          lead={lead}
+          open
+          onOpenChange={() => {
+            setDialog(null)
+            setCallFor(null)
+          }}
+          followUpId={callFor ?? (open[0] && open[0].dueOn <= today ? open[0].id : null)}
+        />
+      )}
       {dialog === 'follow' && <FollowUpDialog lead={lead} open onOpenChange={() => setDialog(null)} />}
       {dialog === 'pay' && <PaymentDialog lead={lead} open onOpenChange={() => setDialog(null)} />}
       {dialog === 'lost' && <LostDialog lead={lead} open onOpenChange={() => setDialog(null)} />}

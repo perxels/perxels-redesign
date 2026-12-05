@@ -1,12 +1,14 @@
 import {
   ArrowDownRightIcon,
   ArrowUpRightIcon,
+  XIcon,
   type LucideIcon,
 } from 'lucide-react'
 import Link from 'next/link'
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Empty,
   EmptyContent,
@@ -22,12 +24,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { FIRST_CALL_HOURS, firstCallStatus } from '@/lib/sales/attention'
 import { type FunnelStep, type Scope } from '@/lib/sales/selectors'
 import { useSales } from '@/lib/sales/store'
 import { LABELS, STAGES, type Stage, type Temperature } from '@/lib/sales/types'
-import { ageShort, initials, monthLabel, monthShort, num, pct } from './format'
+import { ageShort, groupDigits, initials, monthLabel, monthShort, num, pct } from './format'
+import { PeriodFilter, usePeriod } from './period'
 import { useQueryState } from './use-query-state'
 
 // `--i` staggers the entry animations in styles/sales.css; typed here so style props stay checked.
@@ -53,10 +57,13 @@ export function JourneyRail({
   stage,
   lost = false,
   size = 'sm',
+  showName = true,
 }: {
   stage: Stage
   lost?: boolean
   size?: 'sm' | 'lg'
+  /** Off where the stage is already written beside the rail; screen readers still hear it. */
+  showName?: boolean
 }) {
   const at = STAGES.indexOf(stage)
   const label = `${LABELS.stage[stage]}, step ${at + 1} of ${STAGES.length}${
@@ -74,14 +81,16 @@ export function JourneyRail({
             />
           ))}
         </span>
-        <span
-          className={cn(
-            'text-sm',
-            lost && 'text-muted-foreground line-through',
-          )}
-        >
-          {LABELS.stage[stage]}
-        </span>
+        {showName && (
+          <span
+            className={cn(
+              'text-sm',
+              lost && 'text-muted-foreground line-through',
+            )}
+          >
+            {LABELS.stage[stage]}
+          </span>
+        )}
         <span className="sr-only">{label}</span>
       </span>
     )
@@ -828,26 +837,14 @@ export function MonthColumns({
 const ALL = 'all'
 
 export function useScope(): Scope {
-  const [period] = useQueryState('period', ALL)
+  const { range } = usePeriod('period')
   const [branch] = useQueryState('branch', ALL)
   const [course] = useQueryState('course', ALL)
   return {
-    period: period === ALL ? null : period,
+    period: range,
     branchId: branch === ALL ? null : branch,
     courseId: course === ALL ? null : course,
   }
-}
-
-function recentMonths(n: number) {
-  const out: string[] = []
-  const now = new Date()
-  for (let i = 0; i < n; i++)
-    out.push(
-      new Date(now.getFullYear(), now.getMonth() - i, 15)
-        .toISOString()
-        .slice(0, 7),
-    )
-  return out
 }
 
 export function FilterSelect({
@@ -891,6 +888,66 @@ export function FilterSelect({
   )
 }
 
+/**
+ * Resets a list's filters. Brand-coloured and outlined so it stands out beside the filters it
+ * clears, the way a narrowed filter does.
+ */
+export function ClearFilters({ onClick, className }: { onClick: () => void; className?: string }) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      onClick={onClick}
+      className={cn('border-brand-tint bg-brand-soft text-brand hover:border-brand hover:bg-brand hover:text-brand-foreground', className)}
+    >
+      <XIcon data-icon="inline-start" aria-hidden="true" />
+      Clear filters
+    </Button>
+  )
+}
+
+/**
+ * A naira amount that groups its thousands as it is typed ("10,000"). `value` is the text as
+ * shown; callers strip the commas when they read it, as they already did for pasted amounts.
+ */
+export function MoneyInput({
+  value,
+  onValueChange,
+  ...props
+}: Omit<ComponentProps<typeof Input>, 'value' | 'onChange' | 'inputMode'> & {
+  value: string
+  onValueChange: (value: string) => void
+}) {
+  // The shadcn Input takes no ref under React 18, so the element comes from the change event.
+  const pending = useRef<{ el: HTMLInputElement; at: number } | null>(null)
+  useLayoutEffect(() => {
+    const p = pending.current
+    pending.current = null
+    if (p && document.activeElement === p.el) p.el.setSelectionRange(p.at, p.at)
+  }, [value])
+  return (
+    <Input
+      inputMode="numeric"
+      autoComplete="off"
+      value={value}
+      onChange={(e) => {
+        const raw = e.target.value
+        const next = groupDigits(raw)
+        if (next !== raw) {
+          // Put the caret back after the same number of digits; otherwise every added or
+          // removed comma throws it to the end mid-edit.
+          const digits = raw.slice(0, e.target.selectionStart ?? raw.length).replace(/\D/g, '').length
+          let at = 0
+          for (let seen = 0; at < next.length && seen < digits; at++) if (/\d/.test(next[at])) seen++
+          pending.current = { el: e.target, at }
+        }
+        onValueChange(next)
+      }}
+      {...props}
+    />
+  )
+}
+
 /** Period, branch and course: the three cuts every management view shares. */
 export function ScopeBar({
   period = true,
@@ -903,17 +960,7 @@ export function ScopeBar({
   const branchLocked = session?.role === 'branch_manager'
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {period && (
-        <FilterSelect
-          label="Period"
-          param="period"
-          allLabel="All time"
-          options={recentMonths(12).map((m) => ({
-            value: m,
-            label: monthLabel(m),
-          }))}
-        />
-      )}
+      {period && <PeriodFilter param="period" months={12} />}
       {!branchLocked && (
         <FilterSelect
           label="Branch"

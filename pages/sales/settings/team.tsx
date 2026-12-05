@@ -1,4 +1,5 @@
 import { format, formatDistanceStrict, parseISO } from 'date-fns'
+import { toast } from 'sonner'
 import { useRouter } from 'next/router'
 import { CircleUserRoundIcon, ClockIcon, MoonIcon, WifiIcon } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
@@ -13,7 +14,7 @@ import { ListTable } from '@/features/sales/ListTable'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
 import { day, dayTime, num, todayOn } from '@/features/sales/format'
-import { EmptyState, FigureRow, FilterSelect, useNames } from '@/features/sales/parts'
+import { ClearFilters, EmptyState, FigureRow, FilterSelect, useNames } from '@/features/sales/parts'
 import { useNow } from '@/features/sales/use-now'
 import { cn } from '@/lib/utils'
 import { localDay, teamActivity, type Presence, type StaffActivity } from '@/lib/sales/selectors'
@@ -21,6 +22,7 @@ import { useQueryState } from '@/features/sales/use-query-state'
 import { can } from '@/lib/sales/access'
 import { ERROR_TEXT, MIN_PASSWORD, updateStaff, type Result } from '@/lib/sales/actions'
 import { useSales, useViewer } from '@/lib/sales/store'
+import { report, saved } from '@/features/sales/feedback'
 import { LABELS, type AuditEntry, type Role, type Staff } from '@/lib/sales/types'
 
 const ROLES: Role[] = ['sales', 'branch_manager', 'marketing', 'finance', 'admin']
@@ -29,7 +31,7 @@ const ROLE_HELP: Record<Role, string> = {
   sales: 'Calls and follows up the leads assigned to them.',
   branch_manager: 'Sees and assigns the leads of one branch.',
   marketing: 'Runs campaigns, records ad spend, imports leads.',
-  finance: 'Verifies payments and reads the reports.',
+  finance: 'Records payments and reads the reports.',
   admin: 'Everything, including accounts and settings.',
 }
 
@@ -48,7 +50,9 @@ function StaffDialog({ onClose }: { onClose: () => void }) {
     const r = await createStaff({ name, email, role, branchId, password })
     setBusy(false)
     setResult(r)
-    if (r.ok) onClose()
+    if (!r.ok) return
+    onClose()
+    saved(`${name.trim()} can now sign in`, { description: 'Give them their email and temporary password privately.' })
   }
   return (
     <Dialog open onOpenChange={onClose}>
@@ -140,6 +144,9 @@ function PasswordDialog({ person, onClose }: { person: Staff; onClose: () => voi
     const r = await setStaffPassword(person.id, password)
     setBusy(false)
     setResult(r)
+    if (!r.ok) return
+    onClose()
+    saved(`New password set for ${person.name}`, { description: 'Pass it on privately. Their old one no longer works.' })
   }
   return (
     <Dialog open onOpenChange={onClose}>
@@ -155,21 +162,19 @@ function PasswordDialog({ person, onClose }: { person: Staff; onClose: () => voi
               <Input id="reset-password" type="text" autoComplete="new-password" spellCheck={false} value={password} onChange={(e) => setPassword(e.target.value)} aria-describedby="reset-password-help" />
               <FieldDescription id="reset-password-help">{`At least ${MIN_PASSWORD} characters.`}</FieldDescription>
             </Field>
-            {result && (
-              <Alert variant={result.ok ? 'default' : 'destructive'} role={result.ok ? 'status' : 'alert'}>
-                <AlertDescription>{result.ok ? 'Password set.' : ERROR_TEXT[result.code]}</AlertDescription>
+            {result && !result.ok && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{ERROR_TEXT[result.code]}</AlertDescription>
               </Alert>
             )}
           </FieldGroup>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
-              {result?.ok ? 'Done' : 'Cancel'}
+              Cancel
             </Button>
-            {!result?.ok && (
-              <Button type="submit" disabled={busy}>
-                {busy ? 'Setting…' : 'Set password'}
-              </Button>
-            )}
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Setting…' : 'Set password'}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -332,17 +337,12 @@ function AuditView() {
         <Input type="date" aria-label="Day" value={on} onChange={(e) => setOn(e.target.value)} className="w-auto bg-card" />
         <Input type="search" aria-label="Search the details" placeholder="Search details" value={text} onChange={(e) => setText(e.target.value)} className="w-56 bg-card" />
         {filtered && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
+          <ClearFilters
             onClick={() => {
               setText('')
               void router.replace({ pathname: router.pathname, query: { tab: 'audit' } }, undefined, { shallow: true, scroll: false })
             }}
-          >
-            Clear filters
-          </Button>
+          />
         )}
       </div>
       <p className="text-sm text-muted-foreground tabular-nums" role="status">
@@ -381,12 +381,22 @@ function Team() {
   const [tab, setTab] = useQueryState('tab', 'people')
   const [adding, setAdding] = useState(false)
   const [resetting, setResetting] = useState<Staff | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const manage = can(viewer.role, 'manage_staff')
 
-  const change = (id: string, patch: Parameters<typeof updateStaff>[3]) => {
-    const r = run((d, ctx) => updateStaff(d, ctx, id, patch))
-    setError(r.ok ? null : r.code === 'forbidden' ? 'Keep at least one active admin, or nobody could manage accounts.' : ERROR_TEXT[r.code])
+  const change = (s: Staff, patch: Parameters<typeof updateStaff>[3]) => {
+    const r = run((d, ctx) => updateStaff(d, ctx, s.id, patch))
+    // updateStaff refuses with 'forbidden' when the change would leave no active admin.
+    if (!r.ok && r.code === 'forbidden') {
+      toast.error('That change was not saved', { description: 'Keep at least one active admin, or nobody could manage accounts.' })
+      return
+    }
+    const title =
+      patch.active === false ? `${s.name} deactivated`
+      : patch.active === true ? `${s.name} reactivated`
+      : patch.role && patch.role !== s.role ? `${s.name} is now ${LABELS.role[patch.role]}`
+      : patch.branchId ? `${s.name} moved to ${data.branches.find((b) => b.id === patch.branchId)?.name ?? 'another branch'}`
+      : `Changes to ${s.name} saved`
+    report(r, title)
   }
 
   const staff = [...data.staff].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name))
@@ -413,11 +423,6 @@ function Team() {
         )
       }
     >
-      {error && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
       {tab === 'audit' && can(viewer.role, 'view_audit') ? (
         <AuditView />
       ) : tab === 'activity' && can(viewer.role, 'view_audit') ? (
@@ -443,7 +448,7 @@ function Team() {
               card: 'wide',
               cell: (s) =>
                 manage && s.id !== viewer.id ? (
-                  <Select value={s.role} onValueChange={(v) => change(s.id, { role: v as Role, branchId: v === 'branch_manager' ? s.branchId ?? data.branches[0]?.id ?? null : null })}>
+                  <Select value={s.role} onValueChange={(v) => change(s, { role: v as Role, branchId: v === 'branch_manager' ? s.branchId ?? data.branches[0]?.id ?? null : null })}>
                     <SelectTrigger size="sm" aria-label={`Role for ${s.name}`} className="w-full lg:w-auto lg:min-w-40">
                       <SelectValue />
                     </SelectTrigger>
@@ -466,7 +471,7 @@ function Team() {
               card: 'wide',
               cell: (s) =>
                 s.role === 'branch_manager' && manage ? (
-                  <Select value={s.branchId ?? ''} onValueChange={(v) => change(s.id, { branchId: v })}>
+                  <Select value={s.branchId ?? ''} onValueChange={(v) => change(s, { branchId: v })}>
                     <SelectTrigger size="sm" aria-label={`Branch for ${s.name}`} className="w-full lg:w-auto lg:min-w-32">
                       <SelectValue placeholder="Choose" />
                     </SelectTrigger>
@@ -508,7 +513,7 @@ function Team() {
                           <Button type="button" size="sm" variant="ghost" onClick={() => setResetting(s)}>
                             Set password
                           </Button>
-                          <Button type="button" size="sm" variant="ghost" onClick={() => change(s.id, { active: !s.active })}>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => change(s, { active: !s.active })}>
                             {s.active ? 'Deactivate' : 'Reactivate'}
                           </Button>
                         </>

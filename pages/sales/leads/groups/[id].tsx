@@ -1,8 +1,8 @@
-import { ArrowLeftIcon, CopyIcon, EllipsisIcon } from 'lucide-react'
+import { CopyIcon, EllipsisIcon } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useMemo, useState } from 'react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -16,9 +16,10 @@ import { ListTable } from '@/features/sales/ListTable'
 import { EmptyState, FigureRow, useNames } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
 import { can } from '@/lib/sales/access'
-import { ERROR_TEXT, removeGroupMember, setGroupArchived } from '@/lib/sales/actions'
+import { removeGroupMember, setGroupArchived } from '@/lib/sales/actions'
+import { report } from '@/features/sales/feedback'
 import { SLOT_FEE_WINDOW_HOURS, memberRows, type MemberRow } from '@/lib/sales/attention'
-import { whatsappLink } from '@/lib/sales/phone'
+import { ContactLink } from '@/features/sales/ContactLink'
 import { canSeeLead } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import type { GroupMember, Lead } from '@/lib/sales/types'
@@ -33,7 +34,6 @@ function GroupPage() {
   const now = useNow()
   const [show, setShow] = useQueryState('show', 'all')
   const [open, setOpen] = useState<Open>(null)
-  const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const id = typeof router.query.id === 'string' ? router.query.id : ''
   const group = data.groups.find((g) => g.id === id)
@@ -78,8 +78,7 @@ function GroupPage() {
   const manage = can(viewer.role, 'manage_groups')
 
   const remove = (m: GroupMember) => {
-    const r = run((d, ctx) => removeGroupMember(d, ctx, m.id))
-    setError(r.ok ? null : ERROR_TEXT[r.code])
+    report(run((d, ctx) => removeGroupMember(d, ctx, m.id)), `${ix.leadById.get(m.leadId)?.name ?? 'They'} removed from ${group.name}`)
   }
   const copyLink = async () => {
     if (!group.inviteLink) return
@@ -88,7 +87,7 @@ function GroupPage() {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
     } catch {
-      setError('The browser would not copy the link. Select it from Edit group instead.')
+      toast.error('The link was not copied', { description: 'The browser blocked it. Copy it from Edit group instead.' })
     }
   }
 
@@ -120,7 +119,7 @@ function GroupPage() {
               <DropdownMenuContent align="end">
                 <DropdownMenuGroup>
                   <DropdownMenuItem onSelect={() => setOpen({ kind: 'edit-group' })}>Edit group</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => run((d, ctx) => setGroupArchived(d, ctx, group.id, !group.archived))}>
+                  <DropdownMenuItem onSelect={() => report(run((d, ctx) => setGroupArchived(d, ctx, group.id, !group.archived)), group.archived ? `${group.name} is back from the archive` : `${group.name} archived`)}>
                     {group.archived ? 'Bring back from the archive' : 'Archive the group'}
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
@@ -131,10 +130,6 @@ function GroupPage() {
       }
       toolbar={
         <div className="flex flex-col gap-4">
-          <Link href="/sales/leads/groups" className="order-first -my-1 inline-flex w-fit items-center gap-1.5 py-1 text-sm text-muted-foreground hover:text-foreground">
-            <ArrowLeftIcon className="size-4" aria-hidden="true" />
-            All WhatsApp groups
-          </Link>
           <ToggleGroup type="single" variant="outline" value={show} onValueChange={(x) => x && setShow(x)} aria-label="Show" className="flex-wrap">
             <ToggleGroupItem value="all" className="tabular-nums">{`Everyone ${rows.length}`}</ToggleGroupItem>
             <ToggleGroupItem value="unpaid" className="tabular-nums">{`Not paid ${overdue.length + waiting.length}`}</ToggleGroupItem>
@@ -145,15 +140,10 @@ function GroupPage() {
         </div>
       }
     >
-      {error && (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
       <FigureRow
         figures={[
           { label: 'Members', value: num(rows.length), note: 'In the group now' },
-          { label: 'Slot fee paid', value: num(paid.length), note: `${num(paid.filter((r) => r.slot.kind === 'paid' && !r.slot.verified).length)} still to verify` },
+          { label: 'Slot fee paid', value: num(paid.length), note: 'In the group and paid' },
           { label: 'Inside the 24 hours', value: num(waiting.length), note: 'Not paid yet, still in time' },
           { label: 'Overdue', value: num(overdue.length), note: overdue.length ? 'Past the deadline, unpaid' : 'Nobody is past the deadline', alarm: overdue.length ? 'critical' : null },
         ]}
@@ -210,9 +200,9 @@ function GroupPage() {
                   <Link className="font-medium underline-offset-4 hover:underline" href={`/sales/leads/${r.lead.id}`}>
                     {r.lead.name}
                   </Link>
-                  <a className="block text-sm text-muted-foreground tabular-nums underline-offset-4 hover:underline" href={whatsappLink(r.lead.phone)} target="_blank" rel="noreferrer">
+                  <ContactLink channel="whatsapp" phone={r.lead.phone} contact={{ leadId: r.lead.id }} className="block text-sm text-muted-foreground tabular-nums underline-offset-4 hover:underline">
                     {r.lead.phone}
-                  </a>
+                  </ContactLink>
                 </>
               ),
             },

@@ -8,6 +8,7 @@ import { day, money, num, pct } from '@/features/sales/format'
 import { BarList, EmptyState, FigureRow, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
 import { recoverLead } from '@/lib/sales/actions'
+import { report } from '@/features/sales/feedback'
 import { lossBy, ratio, recoveryHistory, recoveryOpportunities, scopedLeads, type LossDimension } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, type LossReason, type Source, type Stage } from '@/lib/sales/types'
@@ -158,7 +159,7 @@ function Loss() {
                   <TableCell className="tabular-nums">{l.loss && day(l.loss.at)}</TableCell>
                   <TableCell>{names.staff(l.assignedTo)}</TableCell>
                   <TableCell className="text-right">
-                    <Button type="button" size="sm" variant="outline" onClick={() => run((d, ctx) => recoverLead(d, ctx, l.id))}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => report(run((d, ctx) => recoverLead(d, ctx, l.id)), `${l.name} reactivated`)}>
                       Reactivate
                     </Button>
                   </TableCell>
