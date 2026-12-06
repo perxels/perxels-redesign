@@ -24,7 +24,7 @@ export const ContactLink = forwardRef<HTMLAnchorElement, Props>(function Contact
     onClick?.(e)
     void recordContact(channel, contact).then((r) => {
       // The person's call goes ahead either way; they only need to know it will look unbacked.
-      if (!r.ok) toast.warning('This tap was not recorded', { description: `${ERROR_TEXT[r.code]} The call may show as not made from the CRM.` })
+      if (!r.ok) toast.warning('This press was not recorded', { description: `${ERROR_TEXT[r.code]} The call may show as "Not called from CRM".` })
     })
   }
   return channel === 'call' ? (

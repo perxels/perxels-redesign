@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { ListTable } from '@/features/sales/ListTable'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
+import { PhotoDialog, StaffAvatar } from '@/features/sales/StaffPhoto'
 import { day, dayTime, num, todayOn } from '@/features/sales/format'
 import { ClearFilters, EmptyState, FigureRow, FilterSelect, useNames } from '@/features/sales/parts'
 import { useNow } from '@/features/sales/use-now'
@@ -381,6 +382,7 @@ function Team() {
   const [tab, setTab] = useQueryState('tab', 'people')
   const [adding, setAdding] = useState(false)
   const [resetting, setResetting] = useState<Staff | null>(null)
+  const [photo, setPhoto] = useState<Staff | null>(null)
   const manage = can(viewer.role, 'manage_staff')
 
   const change = (s: Staff, patch: Parameters<typeof updateStaff>[3]) => {
@@ -437,10 +439,13 @@ function Team() {
               card: 'title',
               className: 'sticky left-0 z-1 bg-background',
               cell: (s) => (
-                <>
-                  <span className="font-medium">{s.name}</span>
-                  <span className="block text-sm text-muted-foreground">{s.email}</span>
-                </>
+                <span className="flex items-center gap-3">
+                  <StaffAvatar person={s} className="shrink-0" />
+                  <span className="min-w-0">
+                    <span className="font-medium">{s.name}</span>
+                    <span className="block text-sm text-muted-foreground">{s.email}</span>
+                  </span>
+                </span>
               ),
             },
             {
@@ -510,6 +515,9 @@ function Team() {
                     cell: (s: Staff) =>
                       s.id === viewer.id ? null : (
                         <>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setPhoto(s)}>
+                            Photo
+                          </Button>
                           <Button type="button" size="sm" variant="ghost" onClick={() => setResetting(s)}>
                             Set password
                           </Button>
@@ -526,6 +534,7 @@ function Team() {
       )}
       {adding && <StaffDialog onClose={() => setAdding(false)} />}
       {resetting && <PasswordDialog person={resetting} onClose={() => setResetting(null)} />}
+      {photo && <PhotoDialog person={photo} onClose={() => setPhoto(null)} />}
     </AppShell>
   )
 }

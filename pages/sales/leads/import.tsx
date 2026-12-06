@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -68,7 +69,7 @@ function Pick({
 }
 
 function ImportLeads() {
-  const { data, run } = useSales()
+  const { data, run, whenSaved } = useSales()
   const viewer = useViewer()
   const names = useNames()
   const [file, setFile] = useState<{ name: string; size: number } | null>(null)
@@ -86,8 +87,11 @@ function ImportLeads() {
   const [eventParam, setEventParam] = useQueryState('event', '')
   const eventId = data.events.some((e) => e.id === eventParam) ? eventParam : null
   const setEventId = (v: string | null) => setEventParam(v ?? '')
-  const [assign, setAssign] = useState<string>('even')
-  const [done, setDone] = useState<{ summary: ImportSummary; eventId: string | null } | null>(null)
+  // Nobody by default, so a sheet is only ever shared out on purpose.
+  const [assign, setAssign] = useState<string>(NONE)
+  /** The last import, and whether its rows have reached the database yet (saves run in the background). */
+  const [done, setDone] = useState<{ summary: ImportSummary; eventId: string | null; state: 'saving' | 'saved' | 'failed' } | null>(null)
+  const importId = useRef(0)
 
   const sellers = data.staff.filter((s) => s.active && s.role === 'sales')
   // Telemarketers bring in event sign-up sheets but not lead sheets.
@@ -154,10 +158,26 @@ function ImportLeads() {
   const runImport = () => {
     const r = run((d, ctx) => commitImport(d, ctx, prepared, assignment, eventId))
     notSaved(r, 'Nothing was imported')
-    if (r.ok) {
-      setDone({ summary: r.value, eventId })
-      clearFile()
-    }
+    if (!r.ok) return
+    const summary = r.value
+    const id = ++importId.current
+    const what = eventId ? `${num(summary.registered)} attendees` : `${num(summary.created + summary.repeats)} rows`
+    setDone({ summary, eventId, state: 'saving' })
+    clearFile()
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+    const toastId = toast.loading(`Saving ${what}…`, { description: 'Keep this tab open until it finishes.' })
+    void whenSaved().then((saved) => {
+      // A failed save already has its own toast (Shell's SaveErrorToast), which says why.
+      if (!saved.ok) toast.dismiss(toastId)
+      else
+        toast.success(eventId ? `${num(summary.registered)} attendees registered` : `Import finished: ${num(summary.created)} new leads`, {
+          id: toastId,
+          description: eventId
+            ? `${num(summary.repeats)} already signed up, ${num(summary.skipped)} skipped.`
+            : `${num(summary.repeats)} added to existing profiles, ${num(summary.skipped)} skipped.`,
+        })
+      if (id === importId.current) setDone((x) => x && { ...x, state: saved.ok ? 'saved' : 'failed' })
+    })
   }
 
   return (
@@ -184,7 +204,23 @@ function ImportLeads() {
         </Alert>
       ) : (
         <>
-          {done &&
+          {done?.state === 'saving' && (
+            <Alert role="status">
+              <AlertTitle>Saving the import…</AlertTitle>
+              <AlertDescription>Keep this tab open. This message changes when every row is saved.</AlertDescription>
+            </Alert>
+          )}
+          {done?.state === 'failed' && (
+            <Alert variant="destructive" role="alert">
+              <AlertTitle>The import was not saved</AlertTitle>
+              <AlertDescription>
+                {done.eventId
+                  ? 'Rows are saved in batches, so some people may already be registered. Importing the file again leaves those as they are.'
+                  : 'Rows are saved in batches, so some may already be in Leads: check there before importing the file again, or those people will show a second enquiry.'}
+              </AlertDescription>
+            </Alert>
+          )}
+          {done?.state === 'saved' &&
             (done.eventId ? (
               <Alert role="status">
                 <AlertTitle>{`${num(done.summary.registered)} attendees registered`}</AlertTitle>

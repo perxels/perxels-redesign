@@ -21,6 +21,7 @@ export type Capability =
   | 'import_leads'
   | 'assign_leads'
   | 'record_payment'
+  | 'cancel_payment'
   | 'manage_marketing'
   | 'manage_events'
   | 'manage_attendees'
@@ -44,6 +45,7 @@ const CAPABILITIES: Record<Role, readonly Capability[]> = {
     'import_leads',
     'assign_leads',
     'record_payment',
+    'cancel_payment',
     'manage_marketing',
     'manage_events',
     'manage_attendees',
@@ -62,7 +64,9 @@ const CAPABILITIES: Record<Role, readonly Capability[]> = {
   sales: ['record_payment', 'manage_groups', 'manage_attendees', 'send_event_emails'],
   branch_manager: ['import_leads', 'assign_leads', 'record_payment', 'manage_events', 'manage_attendees', 'manage_groups'],
   marketing: ['import_leads', 'manage_marketing', 'manage_events', 'manage_attendees'],
-  finance: ['record_payment'],
+  // Cancelling a payment takes money out of the figures, so it is kept to the two roles that
+  // answer for them; the database allows the same two.
+  finance: ['record_payment', 'cancel_payment'],
 }
 
 export const canSee = (role: Role, section: Section) => SECTIONS[role].includes(section)

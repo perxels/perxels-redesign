@@ -89,6 +89,6 @@ export function callChecksByStaff(
 }
 
 export const FLAG_TEXT: Record<CallFlag, string> = {
-  no_tap: 'No Call or WhatsApp tap',
-  too_fast: 'Logged seconds after the last',
+  no_tap: 'Not called from CRM',
+  too_fast: 'Logged too quickly',
 }

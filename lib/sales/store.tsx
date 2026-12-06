@@ -15,6 +15,8 @@ import type { ContactChannel, ContactTap, CrmData, Staff } from './types'
 export function emptyData(): CrmData {
   return {
     branches: [],
+    classes: [],
+    answerOptions: [],
     courses: [],
     staff: [],
     leads: [],
@@ -52,11 +54,19 @@ interface Store {
   /** Fetches the latest rows from the server; skipped while a save is in flight. */
   refresh: () => void
   run: <T>(action: (draft: CrmData, ctx: Ctx) => Result<T>) => Result<T>
+  /**
+   * Resolves once every save queued so far has reached the database: ok, or the code of the
+   * first one refused (which `saveError` also reports). For screens that confirm a large save,
+   * such as an import, only after it has really landed.
+   */
+  whenSaved: () => Promise<Result>
   signIn: (email: string, password: string, remember: boolean) => Promise<Result>
   signOut: () => Promise<void>
   createStaff: (input: NewStaff) => Promise<Result>
   setStaffPassword: (staffId: string, password: string) => Promise<Result>
   changePassword: (password: string) => Promise<Result>
+  /** Sets or clears (null) a staff photo: anyone their own, admins anyone's. `avatar` is a JPEG data URL. */
+  setAvatar: (staffId: string, avatar: string | null) => Promise<Result>
   /** Sends through the API; on success the sent emails join the local data. `logged` false: sent, but the record was not saved. */
   sendEventEmails: (input: SendRequest) => Promise<Result<{ sent: number; logged: boolean }>>
   /** Records a tap on a Call or WhatsApp link. Resolves when the database has it, or with the reason it does not. */
@@ -102,7 +112,7 @@ function readStaff(v: unknown): Staff | null {
   if (!('email' in v) || typeof v.email !== 'string' || !role) return null
   const branchId = 'branchId' in v && typeof v.branchId === 'string' ? v.branchId : null
   const createdAt = 'createdAt' in v && typeof v.createdAt === 'string' ? v.createdAt : new Date().toISOString()
-  return { id: v.id, name: v.name, email: v.email, role, branchId, active: true, createdAt }
+  return { id: v.id, name: v.name, email: v.email, role, branchId, active: true, createdAt, avatar: null }
 }
 
 export function SalesStoreProvider({ children }: { children: ReactNode }) {
@@ -116,6 +126,8 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
   const queue = useRef<Promise<void>>(Promise.resolve())
   const pending = useRef(0)
   const stale = useRef(false)
+  // The outcome of the saves queued since the queue was last empty: ok, or the first refusal.
+  const settled = useRef<Promise<Result>>(Promise.resolve(ok))
 
   const replace = useCallback((next: CrmData) => {
     dataRef.current = next
@@ -138,8 +150,10 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
 
   const save = useCallback(
     (ops: Op[]) => {
+      // With nothing in flight, older outcomes were already reported and do not carry over.
+      const earlier = pending.current > 0 ? settled.current : Promise.resolve(ok)
       pending.current++
-      queue.current = queue.current.then(async () => {
+      const done = queue.current.then(async (): Promise<Result> => {
         const r = await push(salesClient(), ops).catch((e: unknown): Result => {
           console.error('Saving to Supabase threw', e)
           return fail('save_failed')
@@ -153,7 +167,11 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
           stale.current = false
           await refresh()
         }
+        const before = await earlier
+        return before.ok ? r : before
       })
+      queue.current = done.then(() => undefined)
+      settled.current = done
     },
     [refresh],
   )
@@ -279,6 +297,8 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
     [userId, replace, save],
   )
 
+  const whenSaved = useCallback(() => (pending.current > 0 ? settled.current : Promise.resolve(ok)), [])
+
   const signIn = useCallback(
     async (email: string, password: string, remember: boolean): Promise<Result> => {
       setRemember(remember)
@@ -325,6 +345,17 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
     if (!error) return ok
     return fail(error.code === 'weak_password' ? 'weak_password' : error.code === 'same_password' ? 'invalid' : 'save_failed')
   }, [])
+
+  const setAvatar = useCallback(
+    async (staffId: string, avatar: string | null): Promise<Result> => {
+      const { error } = await salesClient().rpc('crm_set_avatar', { p_staff: staffId, p_avatar: avatar })
+      if (error) return fail(codeFor(error))
+      // Saved by the function already, so it joins the local data without another save.
+      replace({ ...dataRef.current, staff: dataRef.current.staff.map((s) => (s.id === staffId ? { ...s, avatar } : s)) })
+      return ok
+    },
+    [replace],
+  )
 
   const sendEventEmails = useCallback(
     async (input: SendRequest): Promise<Result<{ sent: number; logged: boolean }>> => {
@@ -381,15 +412,17 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
       dismissSaveError,
       refresh: refreshNow,
       run,
+      whenSaved,
       signIn,
       signOut,
       createStaff,
       setStaffPassword,
       changePassword,
+      setAvatar,
       sendEventEmails,
       recordContact,
     }),
-    [status, data, ix, session, saveError, dismissSaveError, refreshNow, run, signIn, signOut, createStaff, setStaffPassword, changePassword, sendEventEmails, recordContact],
+    [status, data, ix, session, saveError, dismissSaveError, refreshNow, run, whenSaved, signIn, signOut, createStaff, setStaffPassword, changePassword, setAvatar, sendEventEmails, recordContact],
   )
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>
 }

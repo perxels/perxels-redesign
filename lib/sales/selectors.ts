@@ -1,6 +1,7 @@
 import {
   RECOVERABLE,
   STAGES,
+  type AnswerOption,
   type Call,
   type CrmData,
   type CrmEvent,
@@ -619,15 +620,61 @@ export interface LossRow {
   lost: number
 }
 
+// Answers ------------------------------------------------------------------------
+
+export interface AnswerCount {
+  option: AnswerOption
+  leads: number
+}
+
+export interface AnswerBreakdown {
+  /** Answers that are reasons, most given first. Hidden ones still count for the leads that gave them. */
+  reasons: AnswerCount[]
+  /** Answers that are not reasons ("No objection", "Didn't say"), kept apart from the bars. */
+  others: AnswerCount[]
+  /** Leads with no answer yet. */
+  unanswered: number
+}
+
+/** How `leads` answered one question, counting each lead's latest answer once. */
+export function answerBreakdown(leads: readonly Lead[], options: readonly AnswerOption[], answerOf: (l: Lead) => string | null): AnswerBreakdown {
+  const counts = new Map<string, number>()
+  let unanswered = 0
+  for (const l of leads) {
+    const a = answerOf(l)
+    if (a === null) unanswered++
+    else counts.set(a, (counts.get(a) ?? 0) + 1)
+  }
+  const reasons: AnswerCount[] = []
+  const others: AnswerCount[] = []
+  for (const option of options) {
+    const n = counts.get(option.id)
+    if (n) (option.isReason ? reasons : others).push({ option, leads: n })
+  }
+  reasons.sort((a, b) => b.leads - a.leads || a.option.position - b.option.position)
+  return { reasons, others, unanswered }
+}
+
+/** Not lost and no slot fee yet: the leads "Why hasn't this lead joined yet?" is about. */
+export const notJoinedYet = (ix: Index, l: Lead) => !l.loss && STAGES.indexOf(ix.stageOf(l)) < STAGES.indexOf('slot_fee')
+
 export type LossDimension = 'reason' | 'stage' | 'source' | 'campaign' | 'branch' | 'course'
 
+/** The lead's current loss, or the latest one it was won back from; null if never lost. */
+export const latestLoss = (l: Lead): Lead['loss'] => l.loss ?? l.lossHistory[l.lossHistory.length - 1] ?? null
+
+/**
+ * Losses grouped by `dim`. Reason and stage describe why people left, so they count every lead
+ * ever lost (its latest loss), won back or not: reactivating someone does not erase why they
+ * left. The other dimensions compare loss rates, so there `lost` counts only those still lost.
+ */
 export function lossBy(ix: Index, leads: Lead[], dim: LossDimension): LossRow[] {
   const keyOf = (l: Lead): string => {
     switch (dim) {
       case 'reason':
-        return l.loss?.reason ?? ''
+        return latestLoss(l)?.reason ?? ''
       case 'stage':
-        return l.loss?.stage ?? ''
+        return latestLoss(l)?.stage ?? ''
       case 'source':
         return l.source
       case 'campaign':
@@ -641,11 +688,12 @@ export function lossBy(ix: Index, leads: Lead[], dim: LossDimension): LossRow[] 
   const rows = new Map<string, LossRow>()
   for (const l of leads) {
     // Reason and stage only exist on lost leads; the others compare against all enquiries.
-    if ((dim === 'reason' || dim === 'stage') && !l.loss) continue
+    const history = dim === 'reason' || dim === 'stage'
+    if (history && !latestLoss(l)) continue
     const key = keyOf(l)
     const row = rows.get(key) ?? { key, enquiries: 0, lost: 0 }
     row.enquiries++
-    if (l.loss) row.lost++
+    if (history || l.loss) row.lost++
     rows.set(key, row)
   }
   return Array.from(rows.values()).sort((a, b) => b.lost - a.lost)

@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { AppShell, signedIn } from '@/features/sales/Shell'
-import { FollowUpDialog, LeadDialog, LogCallDialog, LostDialog, PaymentDialog } from '@/features/sales/dialogs'
+import { CancelPaymentDialog, FollowUpDialog, LeadDialog, LogCallDialog, LostDialog, PaymentDialog } from '@/features/sales/dialogs'
 import { report } from '@/features/sales/feedback'
 import { MemberDialog, SlotBadge } from '@/features/sales/groups'
 import { useNow } from '@/features/sales/use-now'
@@ -29,7 +29,7 @@ import { feesByLead, slotStatus } from '@/lib/sales/attention'
 import { byDue } from '@/lib/sales/reminders'
 import { canSeeLead } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
-import { LABELS, type Temperature } from '@/lib/sales/types'
+import { LABELS, type Payment, type Temperature } from '@/lib/sales/types'
 
 type Dialog = 'call' | 'follow' | 'pay' | 'lost' | 'edit' | 'group' | null
 
@@ -48,6 +48,7 @@ function LeadProfile() {
   const [dialog, setDialog] = useState<Dialog>(null)
   // The follow-up a call is being logged against, when it was opened from that follow-up's row.
   const [callFor, setCallFor] = useState<string | null>(null)
+  const [cancelling, setCancelling] = useState<Payment | null>(null)
   const [note, setNote] = useState('')
   const [noteError, setNoteError] = useState('')
   const now = useNow()
@@ -68,7 +69,7 @@ function LeadProfile() {
         out.push({
           at: p.reviewedAt,
           who: names.staff(p.reviewedBy),
-          title: `${LABELS.payment[p.kind]} of ${money(p.amount)} ${p.status}`,
+          title: `${LABELS.payment[p.kind]} of ${money(p.amount)} ${LABELS.paymentStatus[p.status].toLowerCase()}`,
           body: p.rejectReason || undefined,
         })
     }
@@ -123,8 +124,9 @@ function LeadProfile() {
   }
 
   const details: [string, ReactNode][] = [
-    // Set by "Lead Status Update" when a conversation is logged.
-    ['Status', lead.status ? LABELS.leadStatus[lead.status] : <span className="text-muted-foreground">Not set yet</span>],
+    // The first is answered when a call is logged, the second when they join a WhatsApp group.
+    ['Not joined yet because', names.answer(lead.objectionId) || <span className="text-muted-foreground">Not yet established</span>],
+    ['Chose Perxels for', names.answer(lead.joinReasonId) || <span className="text-muted-foreground">Not asked yet</span>],
     [
       'Phone',
       <ContactLink key="p" channel="call" phone={lead.phone} contact={{ leadId: lead.id }} className="tabular-nums underline-offset-4 hover:underline">
@@ -134,6 +136,10 @@ function LeadProfile() {
     ['Email', lead.email ? <span key="e" className="break-all">{lead.email}</span> : <span className="text-muted-foreground">Not given</span>],
     ['Course', names.course(lead.courseId)],
     ['Preferred branch', names.branch(lead.branchId)],
+    // Shown only where the lead's branch has classes to choose from.
+    ...(data.classes.some((c) => c.branchId === lead.branchId)
+      ? ([['Class', names.cls(lead.classId) || <span className="text-muted-foreground">Not agreed yet</span>]] as [string, ReactNode][])
+      : []),
     ['Enquired', day(lead.enquiredAt)],
     ['Came from', LABELS.source[lead.source]],
     ['Campaign', lead.campaignId ? names.campaign(lead.campaignId) : <span className="text-muted-foreground">None</span>],
@@ -158,7 +164,7 @@ function LeadProfile() {
     <AppShell
       section="leads"
       title={lead.name}
-      description={`${names.course(lead.courseId)}, ${names.branch(lead.branchId)}. Enquired ${day(lead.enquiredAt)}.`}
+      description={`${names.course(lead.courseId)}, ${names.branchClass(lead.branchId, lead.classId)}. Enquired ${day(lead.enquiredAt)}.`}
       actions={
         <>
           <Button asChild variant="outline">
@@ -305,8 +311,16 @@ function LeadProfile() {
                     <span className="min-w-0">
                       <span className="block">{`${LABELS.payment[p.kind]}, ${money(p.amount)}`}</span>
                       <span className="block text-muted-foreground">{day(p.paidOn)}</span>
+                      {p.rejectReason && <span className="block text-muted-foreground">{p.rejectReason}</span>}
                     </span>
-                    <PaymentStatusBadge status={p.status} />
+                    <span className="flex shrink-0 flex-col items-end gap-1">
+                      <PaymentStatusBadge status={p.status} />
+                      {p.status !== 'rejected' && can(viewer.role, 'cancel_payment') && (
+                        <Button type="button" size="sm" variant="link" className="h-auto p-0 text-muted-foreground" onClick={() => setCancelling(p)}>
+                          Cancel payment
+                        </Button>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -465,6 +479,7 @@ function LeadProfile() {
       {dialog === 'lost' && <LostDialog lead={lead} open onOpenChange={() => setDialog(null)} />}
       {dialog === 'edit' && <LeadDialog lead={lead} open onOpenChange={() => setDialog(null)} />}
       {dialog === 'group' && <MemberDialog lead={lead} groups={joinable} onClose={() => setDialog(null)} />}
+      {cancelling && <CancelPaymentDialog payment={cancelling} onClose={() => setCancelling(null)} />}
     </AppShell>
   )
 }

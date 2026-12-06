@@ -13,6 +13,7 @@ const admin: Staff = {
   branchId: null,
   active: true,
   createdAt: '2026-11-01T09:00:00.000Z',
+  avatar: null,
 }
 const ctx: Ctx = { actor: admin, now: '2026-11-20T10:00:00.000Z' }
 
@@ -23,12 +24,15 @@ const lead: Lead = {
   email: null,
   courseId: null,
   branchId: null,
+  classId: null,
   source: 'instagram',
   campaignId: null,
   touchpoints: [],
   assignedTo: null,
   manualStage: 'enquiry',
   status: null,
+  objectionId: null,
+  joinReasonId: null,
   temperature: null,
   readiness: null,
   affordability: null,
@@ -45,6 +49,8 @@ const lead: Lead = {
 function data(): CrmData {
   return {
     branches: [],
+    classes: [],
+    answerOptions: [],
     courses: [],
     staff: [admin],
     leads: [structuredClone(lead)],
@@ -115,7 +121,7 @@ describe('saving to Supabase', () => {
   it('explains database refusals with the codes the screens already show', () => {
     const err = (code: string, message: string) => new PostgrestError({ code, message, details: '', hint: '' })
     assert.equal(codeFor(err('23505', 'duplicate key value violates unique constraint "leads_phone_key"')), 'duplicate_lead')
-    assert.equal(codeFor(err('23505', 'duplicate key value violates unique constraint "payments_reference_uidx"')), 'duplicate_payment')
+    assert.equal(codeFor(err('23505', 'duplicate key value violates unique constraint "payments_reference_uidx"')), 'duplicate_reference')
     assert.equal(codeFor(err('42501', 'new row violates row-level security policy')), 'forbidden')
     assert.equal(codeFor(err('23514', 'check constraint')), 'invalid')
     assert.equal(codeFor(err('PGRST301', 'JWT expired')), 'save_failed')

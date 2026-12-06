@@ -115,7 +115,7 @@ export function ReminderSwitch() {
     return (
       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
         <BellRingIcon className="size-4" aria-hidden="true" />
-        Desktop reminders are on while the CRM is open
+        Desktop reminders are on
       </span>
     )
   if (permission === 'denied')
@@ -132,8 +132,8 @@ export function ReminderSwitch() {
       onClick={() =>
         void askForReminders().then((p) => {
           setPermission(p)
-          if (p === 'granted') toast.success('Desktop reminders are on', { description: 'They show while the CRM is open in a tab, 15 minutes before and at the follow-up time.' })
-          else if (p === 'denied') toast.warning('Desktop reminders stay off', { description: 'Reminders still show on the page while the CRM is open.' })
+          if (p === 'granted') toast.success('Desktop reminders are on', { description: '15 minutes before each follow-up, and at its time.' })
+          else if (p === 'denied') toast.warning('Desktop reminders stay off', { description: 'Reminders still show on the page.' })
         })
       }
     >

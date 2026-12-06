@@ -8,13 +8,15 @@ import { byDue, dueReminders } from '../reminders'
 import { codeFor, diff } from '../remote'
 import type { Call, ContactTap, CrmData, EventCall, FollowUp, Staff } from '../types'
 
-const admin: Staff = { id: 'a', name: 'Admin', email: 'a@example.com', role: 'admin', branchId: null, active: true, createdAt: '2026-01-01T00:00:00Z' }
+const admin: Staff = { id: 'a', name: 'Admin', email: 'a@example.com', role: 'admin', branchId: null, active: true, createdAt: '2026-01-01T00:00:00Z', avatar: null }
 const seller: Staff = { ...admin, id: 's', name: 'Seller', email: 's@example.com', role: 'sales' }
 const ctx: Ctx = { actor: admin, now: '2026-12-05T10:00:00.000Z' }
 
 function data(): CrmData {
   return {
     branches: [],
+    classes: [],
+    answerOptions: [],
     courses: [],
     staff: [{ ...admin }, { ...seller }],
     leads: [],
@@ -140,7 +142,7 @@ describe('follow-up reminders', () => {
 })
 
 describe('follow-up times', () => {
-  it('stores the time, refuses a malformed one, and logCall carries it', () => {
+  it('stores the time, refuses a missing or malformed one, and logCall carries it', () => {
     const d = data()
     const lead = addLead(d, ctx, {
       name: 'Ada',
@@ -162,14 +164,20 @@ describe('follow-up times', () => {
     assert.ok(lead.ok)
     if (!lead.ok) return
     assert.equal(addFollowUp(d, ctx, lead.value.id, '2026-12-06', '25:00', '').ok, false)
-    assert.ok(addFollowUp(d, ctx, lead.value.id, '2026-12-06', null, '').ok)
+    assert.equal(addFollowUp(d, ctx, lead.value.id, '2026-12-06', '', '').ok, false, 'every new follow-up needs a time for its reminder')
+    assert.equal(
+      logCall(d, ctx, { leadId: lead.value.id, outcome: 'answered', outcomeDetail: '', note: '', objectionId: null, temperature: null, followUpOn: '2026-12-07', followUpTime: null, completesFollowUpId: null, lost: null }).ok,
+      false,
+    )
+    assert.equal(d.calls.length, 0, 'a refused call saves nothing')
+    assert.ok(addFollowUp(d, ctx, lead.value.id, '2026-12-06', '10:00', '').ok)
     assert.ok(
-      logCall(d, ctx, { leadId: lead.value.id, outcome: 'answered', outcomeDetail: '', note: 'Wants the plan', status: null, temperature: null, followUpOn: '2026-12-07', followUpTime: '09:15', completesFollowUpId: null, lost: null }).ok,
+      logCall(d, ctx, { leadId: lead.value.id, outcome: 'answered', outcomeDetail: '', note: 'Wants the plan', objectionId: null, temperature: null, followUpOn: '2026-12-07', followUpTime: '09:15', completesFollowUpId: null, lost: null }).ok,
     )
     assert.deepEqual(
       d.followUps.map((x) => [x.dueOn, x.dueTime, x.assignedTo]),
       [
-        ['2026-12-06', null, 's'],
+        ['2026-12-06', '10:00', 's'],
         ['2026-12-07', '09:15', 's'],
       ],
     )

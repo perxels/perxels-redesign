@@ -1,6 +1,6 @@
 import { addLead, addTouchpoint, findExistingLead, registerForEvent, type Ctx, type Result } from './actions'
 import { normalizePhone } from './phone'
-import { SOURCES, type Affordability, type CrmData, type PaymentPlan, type Readiness, type Source } from './types'
+import { SOURCES, type Affordability, type BranchClass, type CrmData, type PaymentPlan, type Readiness, type Source } from './types'
 
 // Turns rows read from an Excel or Google Sheets export into leads. Rows are
 // untrusted (any header, any cell type), so every value is narrowed here before
@@ -185,6 +185,16 @@ function matchByName<T extends { id: string; name: string }>(items: T[], v: Cell
   return items.find((i) => squash(i.name) === s) ?? items.find((i) => squash(i.name).includes(s) || s.includes(squash(i.name))) ?? null
 }
 
+/**
+ * The class a branch cell names besides the branch ("Abuja - Weekend" finds Weekend at Abuja).
+ * Only whole class names inside the cell count; the form usually gives the branch alone.
+ */
+function matchClass(classes: BranchClass[], v: Cell): BranchClass | null {
+  const s = squash(text(v))
+  if (!s) return null
+  return classes.find((c) => squash(c.name) !== '' && s.includes(squash(c.name))) ?? null
+}
+
 /** Local mobile numbers start 070, 080, 081, 090 or 091 and run to eleven digits. */
 const NIGERIAN_MOBILE = /^0[789][01]\d{8}$/
 
@@ -202,6 +212,8 @@ export interface PreparedRow {
   email: string | null
   courseId: string | null
   branchId: string | null
+  /** Set when the branch cell also names one of that branch's classes ("Abuja weekday"). */
+  classId: string | null
   source: Source
   campaignId: string | null
   enquiredAt: string
@@ -268,6 +280,7 @@ export function prepareRows(
     const branchCell = cell('branch')
     const branch = matchByName(data.branches, branchCell)
     if (text(branchCell) && !branch) warnings.push(`Branch "${text(branchCell)}" not found`)
+    const cls = branch ? matchClass(data.classes.filter((c) => c.branchId === branch.id), branchCell) : null
     const campaignCell = cell('campaign')
     const campaign = matchByName(data.campaigns, campaignCell)
     if (text(campaignCell) && !campaign) warnings.push(`Campaign "${text(campaignCell)}" not found`)
@@ -307,6 +320,7 @@ export function prepareRows(
       email,
       courseId: course?.id ?? defaults.courseId,
       branchId: branch?.id ?? defaults.branchId,
+      classId: cls?.id ?? null,
       source,
       campaignId: campaign?.id ?? defaults.campaignId,
       enquiredAt: enquiredAt ?? nowIso,
@@ -332,6 +346,7 @@ function blank(line: number, defaults: Defaults, nowIso: string): PreparedRow {
     email: null,
     courseId: defaults.courseId,
     branchId: defaults.branchId,
+    classId: null,
     source: defaults.source,
     campaignId: defaults.campaignId,
     enquiredAt: nowIso,
@@ -397,6 +412,7 @@ export function commitImport(
         email: row.email,
         courseId: row.courseId,
         branchId: row.branchId,
+        classId: row.classId,
         source: row.source,
         campaignId: row.campaignId,
         assignedTo,

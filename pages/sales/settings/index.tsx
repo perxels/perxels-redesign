@@ -6,9 +6,9 @@ import { AppShell, signedIn } from '@/features/sales/Shell'
 import { MoneyInput, Section } from '@/features/sales/parts'
 import { saved } from '@/features/sales/feedback'
 import { num } from '@/features/sales/format'
-import { ERROR_TEXT, saveBranch, saveCourse } from '@/lib/sales/actions'
+import { ERROR_TEXT, saveBranch, saveClass, saveCourse } from '@/lib/sales/actions'
 import { useSales } from '@/lib/sales/store'
-import type { Course } from '@/lib/sales/types'
+import type { Branch, BranchClass, Course } from '@/lib/sales/types'
 
 const toFee = (s: string): number | null | 'bad' => {
   const t = s.replace(/[,\s₦]/g, '')
@@ -88,11 +88,37 @@ function BranchRow({ id, initial }: { id: string | null; initial: string }) {
   )
 }
 
+function ClassRow({ branch, cls }: { branch: Branch; cls: BranchClass | null }) {
+  const { run } = useSales()
+  const [name, setName] = useState(cls?.name ?? '')
+  const [error, setError] = useState('')
+  const fieldId = `cl-${cls?.id ?? `new-${branch.id}`}`
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const r = run((d, ctx) => saveClass(d, ctx, { id: cls?.id ?? null, branchId: branch.id, name }))
+    setError(r.ok ? '' : r.code === 'invalid' ? `Give it a name ${branch.name} does not already have, up to 80 characters.` : ERROR_TEXT[r.code])
+    if (r.ok) saved(cls ? `Changes to ${name.trim()} saved` : `${name.trim()} added to ${branch.name}`)
+    if (r.ok && !cls) setName('')
+  }
+  return (
+    <form onSubmit={submit} className="flex flex-wrap items-end gap-3 py-2">
+      <Field className="max-w-xs">
+        <FieldLabel htmlFor={fieldId}>{cls ? 'Class' : `New class at ${branch.name}`}</FieldLabel>
+        <Input id={fieldId} placeholder={cls ? undefined : 'Weekday, Weekend, Premium…'} value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Button type="submit" variant="outline">
+        {cls ? 'Save' : 'Add'}
+      </Button>
+      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+    </form>
+  )
+}
+
 function Settings() {
   const { data } = useSales()
 
   return (
-    <AppShell section="settings" title="Settings" description="Courses and their fees, and branches.">
+    <AppShell section="settings" title="Settings" description="Courses and their fees, branches, and the classes run at each branch.">
       <Section title="Courses and fees" description="The full school fee decides when a student counts as enrolled and what balance they owe. The slot fee is part of it.">
         <div>
           {data.courses.map((c) => (
@@ -102,14 +128,29 @@ function Settings() {
         </div>
       </Section>
 
-      <Section title="Branches">
+      <Section
+        title="Branches and classes"
+        description="Branches are the locations on the enquiry form, and imports match them. Classes are what a lead settles on with the telemarketer later, such as weekday or weekend; they are optional on each lead."
+      >
         <div>
-          {data.branches.map((b) => (
-            <BranchRow key={b.id} id={b.id} initial={b.name} />
-          ))}
+          {data.branches.map((b) => {
+            const classes = data.classes.filter((c) => c.branchId === b.id)
+            return (
+              <div key={b.id}>
+                <BranchRow id={b.id} initial={b.name} />
+                <div className="mb-4 ml-3 border-l pl-4 md:ml-6">
+                  {classes.map((c) => (
+                    <ClassRow key={c.id} branch={b} cls={c} />
+                  ))}
+                  <ClassRow key={`new-${classes.length}`} branch={b} cls={null} />
+                </div>
+              </div>
+            )
+          })}
           <BranchRow key={`new-${data.branches.length}`} id={null} initial="" />
         </div>
       </Section>
+
     </AppShell>
   )
 }

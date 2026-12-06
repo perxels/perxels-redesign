@@ -14,11 +14,43 @@ export interface Staff {
   branchId: string | null
   active: boolean
   createdAt: string
+  /** A square JPEG data URL of at most 256px, or null to show initials. Set through crm_set_avatar only. */
+  avatar: string | null
 }
 
 export interface Branch {
   id: string
   name: string
+}
+
+/**
+ * A class run at a branch (weekday, weekend, premium…). Leads choose only a branch on the form;
+ * the class is settled with the telemarketer later, so it is optional on the lead.
+ */
+export interface BranchClass {
+  id: string
+  branchId: string
+  name: string
+}
+
+/**
+ * Two questions with answer lists kept in the database (answer_options), not in the code:
+ * "Why hasn't this lead joined yet?" (on a logged call) and "Why did this person choose
+ * Perxels?" (on joining a WhatsApp group). The app only reads the lists; they are changed in
+ * the Supabase table editor.
+ */
+export type AnswerQuestion = 'objection' | 'join_reason'
+
+export interface AnswerOption {
+  id: string
+  question: AnswerQuestion
+  label: string
+  /** False for answers that are not reasons ("No objection", "Didn't say"): charts list them apart. Fixed once created. */
+  isReason: boolean
+  /** No longer offered; leads that gave it keep it, and charts still count it. */
+  hidden: boolean
+  /** Order within the question, from 1. */
+  position: number
 }
 
 export interface Course {
@@ -58,9 +90,8 @@ export type ManualStage = 'enquiry' | 'contacted' | 'whatsapp'
 export type Temperature = 'hot' | 'warm' | 'cold'
 
 /**
- * Where a lead stands after the last conversation, set from "Log a call". Separate from the
- * stage: stages track the pipeline (calls, the group, payments); this is what the lead said.
- * "Not interested" and "Lost" are not statuses: choosing them marks the lead lost.
+ * Where a lead stood after a conversation, from the old "Lead Status Update". No longer asked or
+ * written (the objection answer replaced it); older leads keep theirs in the column and history.
  */
 export const LEAD_STATUSES = ['interested', 'considering', 'waiting_payment', 'not_ready', 'next_batch'] as const
 export type LeadStatus = (typeof LEAD_STATUSES)[number]
@@ -122,14 +153,20 @@ export interface Lead {
   email: string | null
   courseId: string | null
   branchId: string | null
+  /** One of `branchId`'s classes, or null until agreed; cleared whenever the branch changes. */
+  classId: string | null
   /** The original source and campaign never change after creation. */
   source: Source
   campaignId: string | null
   touchpoints: Touchpoint[]
   assignedTo: string | null
   manualStage: ManualStage
-  /** Set by the last conversation logged; null until one sets it. */
+  /** From the old "Lead Status Update"; read only, see LEAD_STATUSES. */
   status: LeadStatus | null
+  /** The latest answer to "Why hasn't this lead joined yet?" (an `objection` option); null until one is given. */
+  objectionId: string | null
+  /** "Why did this person choose Perxels?" (a `join_reason` option), asked when they join a WhatsApp group. */
+  joinReasonId: string | null
   temperature: Temperature | null
   readiness: Readiness | null
   affordability: Affordability | null
@@ -173,7 +210,7 @@ export interface FollowUp {
   leadId: string
   assignedTo: string | null
   dueOn: string
-  /** Local time of day as HH:MM (24-hour), for reminders; null means any time on `dueOn`. */
+  /** Local time of day as HH:MM (24-hour), for reminders. Required on new ones; null on older ones means any time on `dueOn`. */
   dueTime: string | null
   note: string
   doneAt: string | null
@@ -409,6 +446,8 @@ export interface StaffDay {
 
 export interface CrmData {
   branches: Branch[]
+  classes: BranchClass[]
+  answerOptions: AnswerOption[]
   courses: Course[]
   staff: Staff[]
   leads: Lead[]
@@ -518,7 +557,8 @@ export const LABELS = {
   paymentStatus: {
     pending: 'Pending',
     verified: 'Verified',
-    rejected: 'Rejected',
+    // 'rejected' was a reviewer's verdict; with no review step left, it now means cancelled.
+    rejected: 'Cancelled',
   } satisfies Record<PaymentStatus, string>,
 }
 

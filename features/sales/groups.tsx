@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { can } from '@/lib/sales/access'
-import { addGroupMember, recordPayment, saveGroup, updateGroupMember, updateLead, type PaymentInput, type Result } from '@/lib/sales/actions'
+import { addGroupMember, recordPayment, saveGroup, setAnswer, updateGroupMember, updateLead, type PaymentInput, type Result } from '@/lib/sales/actions'
 import { SLOT_FEE_WINDOW_HOURS, feesByLead, slotStatus, type SchoolRow, type SlotStatus } from '@/lib/sales/attention'
 import { canSeeLead } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
@@ -230,6 +230,7 @@ export function MemberDialog({
   const [joinedAt, setJoinedAt] = useState(toLocalInput(member?.joinedAt ?? new Date().toISOString()))
   const [leadComment, setLeadComment] = useState(member?.leadComment ?? '')
   const [staffNote, setStaffNote] = useState(member?.staffNote ?? '')
+  const [joinReason, setJoinReason] = useState<string | null>(fixedLead?.joinReasonId ?? null)
   const [paying, setPaying] = useState(false)
   const [payKind, setPayKind] = useState<PaymentKind>('slot_fee')
   const readPayment = useRef<ReadPayment | null>(null)
@@ -245,22 +246,33 @@ export function MemberDialog({
   const badJoin = !joinedIso || Number.isNaN(Date.parse(joinedIso)) || Date.parse(joinedIso) > Date.now() + 60_000
   const slot = lead && joinedIso && !badJoin ? slotStatus(joinedIso, fees, Date.now()) : null
   const canPay = can(viewer.role, 'record_payment')
+  // Asked of everyone joining, so the chart covers every student; not saying is an answer too.
+  // Memberships from before the question are edited without it.
+  const missingReason = !member && !joinReason
+  const reasonChoices = data.answerOptions
+    .filter((o) => o.question === 'join_reason' && (!o.hidden || o.id === lead?.joinReasonId))
+    .map((o) => ({ value: o.id, label: o.label }))
 
   const pickLead = (l: Lead | null) => {
     setLead(l)
     setBranchId(l?.branchId ?? null)
+    setJoinReason(l?.joinReasonId ?? null)
     setPaying(false)
   }
 
   const save = () => {
     setTouched(true)
-    if (!lead || !groupId || badJoin || !joinedIso) return
+    if (!lead || !groupId || badJoin || !joinedIso || missingReason) return
     const payment = paying ? readPayment.current?.() ?? null : null
     if (paying && !payment) return
     const r = run((d, ctx): Result<unknown> => {
       if (branchId !== lead.branchId) {
         const moved = updateLead(d, ctx, lead.id, { branchId })
         if (!moved.ok) return moved
+      }
+      if (joinReason) {
+        const answered = setAnswer(d, ctx, lead.id, 'join_reason', joinReason)
+        if (!answered.ok) return answered
       }
       const saved = member
         ? updateGroupMember(d, ctx, member.id, { joinedAt: joinedIso, leadComment, staffNote })
@@ -310,6 +322,10 @@ export function MemberDialog({
                 <FieldLabel htmlFor="m-joined">Joined the group</FieldLabel>
                 <Input id="m-joined" type="datetime-local" max={toLocalInput(new Date().toISOString())} value={joinedAt} onChange={(e) => setJoinedAt(e.target.value)} aria-invalid={touched && badJoin} />
                 <FieldDescription>{touched && badJoin ? 'Pick when they joined; it cannot be in the future.' : 'Change it if they joined before you logged it.'}</FieldDescription>
+              </Field>
+              <Field data-invalid={touched && missingReason}>
+                <Choice id="m-join-reason" label="Why did this person choose Perxels?" value={joinReason} onChange={setJoinReason} noneLabel="Choose the main reason" options={reasonChoices} />
+                <FieldDescription>{touched && missingReason ? 'Pick their main reason. If they gave none, pick the answer for that.' : 'Their main reason. Saved on the lead.'}</FieldDescription>
               </Field>
               <FieldSet>
                 <FieldLegend variant="label">Fees so far</FieldLegend>

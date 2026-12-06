@@ -1,23 +1,27 @@
 import Link from 'next/link'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
+import { CancelPaymentDialog } from '@/features/sales/dialogs'
 import { day, money, num } from '@/features/sales/format'
 import { ListTable } from '@/features/sales/ListTable'
 import { EmptyState, FigureRow, PaymentStatusBadge, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
 import { usePeriod } from '@/features/sales/period'
 import { useQueryState } from '@/features/sales/use-query-state'
 import { canSeeLead, inRange, outstandingBalances, scopedRevenue, sum } from '@/lib/sales/selectors'
+import { can } from '@/lib/sales/access'
 import { useSales, useViewer } from '@/lib/sales/store'
-import { LABELS } from '@/lib/sales/types'
+import { LABELS, type Payment } from '@/lib/sales/types'
 
 function Payments() {
   const { ix, data } = useSales()
   const viewer = useViewer()
   const scope = useScope()
   const names = useNames()
+  const [cancelling, setCancelling] = useState<Payment | null>(null)
+  const canCancel = can(viewer.role, 'cancel_payment')
   const { label: periodLabel } = usePeriod('period')
   // Old links may still say tab=verify, from before payments counted on recording; they open on all.
   const [tabParam, setTab] = useQueryState('tab', 'all')
@@ -56,7 +60,7 @@ function Payments() {
     <AppShell
       section="payments"
       title="Payments"
-      description="Slot fees, school fees and instalments. A payment counts as revenue as soon as it is recorded."
+      description={`Slot fees, school fees and instalments. A payment counts as revenue as soon as it is recorded.${canCancel ? ' One recorded by mistake is cancelled here, then recorded again correctly.' : ''}`}
       toolbar={
         <div className="flex flex-col gap-3">
           <ScopeBar />
@@ -124,6 +128,23 @@ function Payments() {
                   </>
                 ),
               },
+              // Wrong lead or wrong amount: cancel it, then record it again correctly.
+              ...(canCancel
+                ? [
+                    {
+                      header: 'Actions',
+                      hideHeader: true,
+                      card: 'footer' as const,
+                      className: 'text-right',
+                      cell: (p: Payment) =>
+                        p.status !== 'rejected' && (
+                          <Button type="button" size="sm" variant="outline" onClick={() => setCancelling(p)}>
+                            Cancel payment
+                          </Button>
+                        ),
+                    },
+                  ]
+                : []),
             ]}
           />
         ))}
@@ -187,6 +208,7 @@ function Payments() {
           )}
         </Section>
       )}
+      {cancelling && <CancelPaymentDialog payment={cancelling} onClose={() => setCancelling(null)} />}
     </AppShell>
   )
 }

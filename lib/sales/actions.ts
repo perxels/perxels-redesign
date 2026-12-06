@@ -8,6 +8,8 @@ import {
   type Affordability,
   type Activity,
   type AuditEntry,
+  type AnswerOption,
+  type AnswerQuestion,
   type CallOutcome,
   type CrmData,
   type CrmEvent,
@@ -17,7 +19,6 @@ import {
   type GroupMember,
   type Lead,
   type LossReason,
-  type LeadStatus,
   type ManualStage,
   type Payment,
   type PaymentKind,
@@ -44,8 +45,11 @@ export type ErrorCode =
   | 'invalid'
   | 'duplicate_lead'
   | 'duplicate_payment'
+  | 'duplicate_reference'
+  | 'placeholder_reference'
   | 'duplicate_email'
   | 'not_lost'
+  | 'already_cancelled'
   | 'already_registered'
   | 'event_has_attendees'
   | 'already_in_group'
@@ -120,6 +124,8 @@ export interface LeadInput {
   email: string | null
   courseId: string | null
   branchId: string | null
+  /** Omitted or null: no class agreed yet. Must be one of `branchId`'s classes. */
+  classId?: string | null
   source: Source
   campaignId: string | null
   assignedTo: string | null
@@ -145,6 +151,8 @@ export function addLead(d: CrmData, ctx: Ctx, input: LeadInput): Result<Lead> {
   const phone = normalizePhone(input.phone)
   if (!phone) return fail('invalid_phone')
   if (!input.name.trim()) return fail('invalid')
+  const classId = input.classId ?? null
+  if (!classFits(d, input.branchId, classId)) return fail('invalid')
   const existing = findExistingLead(d, phone, input.email)
   if (existing) return fail('duplicate_lead', existing.id)
   // A telemarketer adding a lead owns it, or they could never see it again.
@@ -156,12 +164,15 @@ export function addLead(d: CrmData, ctx: Ctx, input: LeadInput): Result<Lead> {
     email: input.email?.trim() || null,
     courseId: input.courseId,
     branchId: input.branchId,
+    classId,
     source: input.source,
     campaignId: input.campaignId,
     touchpoints: [],
     assignedTo,
     manualStage: 'enquiry',
     status: null,
+    objectionId: null,
+    joinReasonId: null,
     temperature: startingTemperature(input.readiness),
     readiness: input.readiness,
     affordability: input.affordability,
@@ -180,14 +191,47 @@ export function addLead(d: CrmData, ctx: Ctx, input: LeadInput): Result<Lead> {
 }
 
 export type LeadPatch = Partial<
-  Pick<Lead, 'name' | 'email' | 'courseId' | 'branchId' | 'cohort' | 'notes' | 'readiness' | 'affordability' | 'paymentPlan' | 'occupation'>
+  Pick<Lead, 'name' | 'email' | 'courseId' | 'branchId' | 'classId' | 'cohort' | 'notes' | 'readiness' | 'affordability' | 'paymentPlan' | 'occupation'>
 >
 
 export function updateLead(d: CrmData, ctx: Ctx, leadId: string, patch: LeadPatch): Result {
   const lead = visibleLead(d, ctx, leadId)
   if (!lead) return fail('not_found')
   if (patch.name !== undefined && !patch.name.trim()) return fail('invalid')
-  Object.assign(lead, patch)
+  const branchId = patch.branchId !== undefined ? patch.branchId : lead.branchId
+  // A new branch drops a class that belongs to the old one, wherever the branch is changed from.
+  const classId = patch.classId !== undefined ? patch.classId : classFits(d, branchId, lead.classId) ? lead.classId : null
+  if (!classFits(d, branchId, classId)) return fail('invalid')
+  Object.assign(lead, patch, { classId })
+  return ok(undefined)
+}
+
+/** No class, or a class of that branch: the same rule as leads_class_fkey in the database. */
+const classFits = (d: CrmData, branchId: string | null, classId: string | null) =>
+  classId === null || d.classes.some((c) => c.id === classId && c.branchId === branchId)
+
+const ANSWER_FIELD = { objection: 'objectionId', join_reason: 'joinReasonId' } as const satisfies Record<AnswerQuestion, keyof Lead>
+const ANSWER_HISTORY: Record<AnswerQuestion, string> = { objection: 'Not joined yet because', join_reason: 'Chose Perxels for' }
+
+function offeredAnswer(d: CrmData, lead: Lead, question: AnswerQuestion, optionId: string): AnswerOption | null {
+  const option = d.answerOptions.find((o) => o.id === optionId && o.question === question)
+  return option && (!option.hidden || lead[ANSWER_FIELD[question]] === optionId) ? option : null
+}
+
+/**
+ * Records a lead's answer to one of the two questions, with a line in its history when it
+ * changes. A hidden answer is refused unless it is already the lead's, so editing a lead never
+ * forces a new answer on it.
+ */
+export function setAnswer(d: CrmData, ctx: Ctx, leadId: string, question: AnswerQuestion, optionId: string): Result {
+  const lead = visibleLead(d, ctx, leadId)
+  if (!lead) return fail('not_found')
+  const option = offeredAnswer(d, lead, question, optionId)
+  if (!option) return fail('invalid')
+  const field = ANSWER_FIELD[question]
+  if (lead[field] === optionId) return ok(undefined)
+  lead[field] = optionId
+  activity(d, ctx, lead.id, 'status', `${ANSWER_HISTORY[question]}: ${option.label}`)
   return ok(undefined)
 }
 
@@ -274,11 +318,11 @@ export interface CallInput {
   /** Required when the outcome is 'other'; ignored otherwise. */
   outcomeDetail: string
   note: string
-  /** Only after a conversation ('answered'), like `temperature`; other outcomes are refused with either set. */
-  status: LeadStatus | null
+  /** An `objection` answer, only after a conversation ('answered') like `temperature`; other outcomes are refused with either set. */
+  objectionId: string | null
   temperature: Temperature | null
   followUpOn: string | null
-  /** HH:MM on `followUpOn` for a reminder, or null for any time that day. */
+  /** HH:MM on `followUpOn`; required with it, since every follow-up gets a reminder. */
   followUpTime: string | null
   /** The follow-up this call answers; it is closed when the call is logged. */
   completesFollowUpId: string | null
@@ -291,9 +335,11 @@ export function logCall(d: CrmData, ctx: Ctx, input: CallInput): Result {
   const outcomeDetail = input.outcome === 'other' ? input.outcomeDetail.trim() : ''
   if (input.outcome === 'other' && !outcomeDetail) return fail('invalid')
   // Where a lead stands and how warm they are can only be learnt by talking to them.
-  if (input.outcome !== 'answered' && (input.status || input.temperature)) return fail('invalid')
+  if (input.outcome !== 'answered' && (input.objectionId || input.temperature)) return fail('invalid')
+  if (input.objectionId && !offeredAnswer(d, lead, 'objection', input.objectionId)) return fail('invalid')
   // They asked to be called back, so the call back has to land in someone's follow-up list.
   if (input.outcome === 'callback_requested' && (!input.followUpOn || input.lost)) return fail('invalid')
+  if (input.followUpOn && !input.lost && !input.followUpTime) return fail('invalid')
   d.calls.push({ id: id(), leadId: lead.id, by: ctx.actor.id, at: ctx.now, outcome: input.outcome, outcomeDetail, note: input.note.trim() })
   if (input.completesFollowUpId) {
     const f = d.followUps.find((x) => x.id === input.completesFollowUpId && x.leadId === lead.id)
@@ -302,21 +348,24 @@ export function logCall(d: CrmData, ctx: Ctx, input: CallInput): Result {
   if (input.lost) return markLost(d, ctx, lead.id, input.lost.reason, input.lost.note)
   // A conversation is what makes a lead contacted; "Answered – Unable to talk" is not one.
   if (input.outcome === 'answered' && lead.manualStage === 'enquiry') setStage(d, ctx, lead.id, 'contacted')
-  if (input.status && input.status !== lead.status) {
-    lead.status = input.status
-    activity(d, ctx, lead.id, 'status', `Status: ${LABELS.leadStatus[input.status]}`)
+  if (input.objectionId) {
+    const answered = setAnswer(d, ctx, lead.id, 'objection', input.objectionId)
+    if (!answered.ok) return answered
   }
   if (input.temperature) setTemperature(d, ctx, lead.id, input.temperature)
-  if (input.followUpOn) return addFollowUp(d, ctx, lead.id, input.followUpOn, input.followUpTime, input.note)
+  if (input.followUpOn && input.followUpTime) return addFollowUp(d, ctx, lead.id, input.followUpOn, input.followUpTime, input.note)
   return ok(undefined)
 }
 
-/** `dueTime` is HH:MM for a reminder at that time, or null for any time that day. */
-export function addFollowUp(d: CrmData, ctx: Ctx, leadId: string, dueOn: string, dueTime: string | null, note: string): Result {
+/**
+ * `dueTime` is HH:MM, required so the owner is reminded at it. Follow-ups from before it was
+ * required keep a null time (any time that day).
+ */
+export function addFollowUp(d: CrmData, ctx: Ctx, leadId: string, dueOn: string, dueTime: string, note: string): Result {
   const lead = visibleLead(d, ctx, leadId)
   if (!lead) return fail('not_found')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dueOn)) return fail('invalid')
-  if (dueTime !== null && !TIME.test(dueTime)) return fail('invalid')
+  if (!TIME.test(dueTime)) return fail('invalid')
   d.followUps.push({
     id: id(),
     leadId,
@@ -343,6 +392,16 @@ export interface PaymentInput {
   courseStartsOn: string | null
 }
 
+/**
+ * Filler typed to get past a required field ("null", "n/a", "-"). Kept out because references
+ * are unique: the second "null" would be refused as a payment already recorded.
+ */
+const PLACEHOLDER_REFERENCES = new Set(['null', 'nil', 'nill', 'none', 'na', 'nothing', 'noref', 'noreference', 'undefined', 'test', 'xxx'])
+export function isPlaceholderReference(reference: string): boolean {
+  const s = reference.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return s === '' || /^0+$/.test(s) || PLACEHOLDER_REFERENCES.has(s)
+}
+
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v)
 
 /**
@@ -355,12 +414,14 @@ export function recordPayment(d: CrmData, ctx: Ctx, input: PaymentInput): Result
   if (!visibleLead(d, ctx, input.leadId)) return fail('not_found')
   if (!Number.isInteger(input.amount) || input.amount <= 0) return fail('invalid')
   if (!input.reference.trim()) return fail('invalid')
+  if (isPlaceholderReference(input.reference)) return fail('placeholder_reference')
   if (input.courseStartsOn !== null && !isDay(input.courseStartsOn)) return fail('invalid')
   if (input.kind === 'slot_fee' && !input.courseStartsOn) return fail('invalid')
   const slotFee = d.courses.find((c) => c.id === d.leads.find((l) => l.id === input.leadId)?.courseId)?.slotFee
   if (input.kind === 'slot_fee' && slotFee != null && input.amount !== slotFee) return fail('invalid')
   const dup = findDuplicatePayment(d.payments, input)
-  if (dup) return fail('duplicate_payment', dup.existing.id)
+  // The lead, not the payment, so "Open it" goes to the person whose payment already has it.
+  if (dup) return fail(dup.kind === 'reference' ? 'duplicate_reference' : 'duplicate_payment', dup.existing.leadId)
   const payment: Payment = {
     id: id(),
     ...input,
@@ -376,6 +437,30 @@ export function recordPayment(d: CrmData, ctx: Ctx, input: PaymentInput): Result
   d.payments.push(payment)
   audit(d, ctx, 'payment', payment.id, 'recorded', `${LABELS.payment[input.kind]} ${naira(input.amount)} ref ${payment.reference}`)
   return ok(payment)
+}
+
+export const CANCEL_REASON_MAX = 300
+
+/**
+ * Takes back a payment recorded by mistake (wrong lead, wrong amount). It stays on record as
+ * cancelled, signed with who cancelled it and why, and stops counting everywhere: revenue,
+ * the lead's stage and balance. Its bank reference is free again, so the correct payment can
+ * be recorded with it. There is no undo; a cancelled payment is recorded again instead.
+ */
+export function cancelPayment(d: CrmData, ctx: Ctx, paymentId: string, reason: string): Result {
+  if (!guard(ctx, 'cancel_payment')) return fail('forbidden')
+  const payment = d.payments.find((p) => p.id === paymentId)
+  if (!payment || !visibleLead(d, ctx, payment.leadId)) return fail('not_found')
+  if (payment.status === 'rejected') return fail('already_cancelled')
+  const why = reason.trim()
+  if (!why || why.length > CANCEL_REASON_MAX) return fail('invalid')
+  payment.status = 'rejected'
+  payment.reviewedBy = ctx.actor.id
+  payment.reviewedAt = ctx.now
+  payment.rejectReason = why
+  const lead = d.leads.find((l) => l.id === payment.leadId)
+  audit(d, ctx, 'payment', payment.id, 'cancelled', `${LABELS.payment[payment.kind]} ${naira(payment.amount)} ref ${payment.reference} for ${lead?.name ?? 'a lead'}: ${why}`)
+  return ok(undefined)
 }
 
 // WhatsApp groups ------------------------------------------------------------------
@@ -788,6 +873,20 @@ export function saveBranch(d: CrmData, ctx: Ctx, branch: { id: string | null; na
   return ok(undefined)
 }
 
+/** Adds (id null) or renames a class at a branch. Names are unique within the branch. */
+export function saveClass(d: CrmData, ctx: Ctx, cls: { id: string | null; branchId: string; name: string }): Result {
+  if (!guard(ctx, 'manage_settings')) return fail('forbidden')
+  const name = cls.name.trim()
+  if (!name || name.length > 80 || !d.branches.some((b) => b.id === cls.branchId)) return fail('invalid')
+  const taken = d.classes.some((c) => c.branchId === cls.branchId && c.id !== cls.id && c.name.toLowerCase() === name.toLowerCase())
+  if (taken) return fail('invalid')
+  const existing = cls.id ? d.classes.find((c) => c.id === cls.id) : null
+  if (cls.id && !existing) return fail('not_found')
+  if (existing) existing.name = name
+  else d.classes.push({ id: id(), branchId: cls.branchId, name })
+  return ok(undefined)
+}
+
 // Email templates ----------------------------------------------------------------
 
 export interface TemplateInput {
@@ -830,9 +929,12 @@ export const ERROR_TEXT: Record<ErrorCode, string> = {
   invalid_phone: 'That phone number has too few digits. Check it and try again.',
   invalid: 'Some fields are missing or not valid. Check the form and try again.',
   duplicate_lead: 'This person is already a lead (same phone number or email).',
-  duplicate_payment: 'This payment is already recorded.',
+  duplicate_payment: 'This payment is already recorded: same person, fee, amount and date.',
+  duplicate_reference: 'Another payment already uses this bank reference, so it was not recorded twice. Type the exact reference from the receipt.',
+  placeholder_reference: 'Type the reference from the transfer receipt. Words like "null" or "n/a" cannot be used, because each reference can only be used once.',
   duplicate_email: 'Someone on the team already uses this email.',
   not_lost: 'This lead is not marked as lost.',
+  already_cancelled: 'This payment is already cancelled.',
   already_registered: 'Someone with this phone number is already registered for the event.',
   event_has_attendees: 'This event has people registered. Remove them first, or keep the event.',
   already_in_group: 'This lead is already in that group.',

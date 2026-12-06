@@ -435,23 +435,19 @@ function Overview() {
             </Section>
             <Section
               title="Potential against paid"
-              description="What the leads at each step would bring if they all paid, against verified money. Lost leads stay in, so the gap shows what was missed."
+              description="What the leads would bring if they all paid, against money received. Lost leads stay in."
             >
               <dl className="grid gap-8">
                 {(
                   [
                     [
                       'Slot fees',
-                      `Slot fee × ${num(
-                        view.slot.count,
-                      )} leads who joined the WhatsApp group (the slot fee is asked for there)`,
+                      `${num(view.slot.count)} leads in a WhatsApp group`,
                       view.slot,
                     ],
                     [
                       'School fees',
-                      `What is left of the school fee after the slot fee × ${num(
-                        view.school.count,
-                      )} leads who paid the slot fee`,
+                      `${num(view.school.count)} slot fee payers, less their slot fee`,
                       view.school,
                     ],
                   ] as const
@@ -460,8 +456,13 @@ function Overview() {
                     <dt className="flex flex-col gap-0.5">
                       <span className="flex items-baseline justify-between gap-4">
                         <span className="font-medium">{label}</span>
-                        <span className="text-sm text-muted-foreground tabular-nums">
-                          {pct(ratio(v.actual, v.potential), 0)} collected
+                        <span className="tabular-nums">
+                          <span className="text-xl font-semibold tracking-tight text-success">
+                            {pct(ratio(v.actual, v.potential), 0)}
+                          </span>
+                          <span className="ml-1.5 text-sm text-muted-foreground">
+                            collected
+                          </span>
                         </span>
                       </span>
                       <span className="text-sm text-muted-foreground">
@@ -481,29 +482,26 @@ function Overview() {
                         <span className="text-sm text-muted-foreground">
                           Potential
                         </span>
-                        <span className="font-semibold">
-                          {money(v.potential)}
-                        </span>
+                        <span className="font-medium">{money(v.potential)}</span>
                       </span>
                       <span className="flex flex-col">
                         <span className="text-sm text-muted-foreground">
                           Paid
                         </span>
-                        <span className="font-semibold">{money(v.actual)}</span>
+                        <span className="font-medium">{money(v.actual)}</span>
                       </span>
                       <span className="flex flex-col">
                         <span className="text-sm text-muted-foreground">
-                          Still open
+                          Uncollected
                         </span>
-                        <span className="font-semibold">
+                        <span className="text-lg font-semibold tracking-tight">
                           {money(Math.max(v.potential - v.actual, 0))}
                         </span>
                       </span>
                     </dd>
                     {v.unpriced > 0 && (
                       <dd className="text-sm text-muted-foreground">
-                        {num(v.unpriced)} leads have no course fee set and are
-                        left out.
+                        {num(v.unpriced)} leads without a course fee are left out.
                       </dd>
                     )}
                   </div>

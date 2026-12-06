@@ -31,6 +31,8 @@ const READ_ONLY_TABLES: Record<WrittenElsewhere, TableSpec> = {
 
 const TABLES: Record<Collection, TableSpec> = {
   branches: { table: 'branches', order: 'name', ascending: true },
+  classes: { table: 'branch_classes', order: 'name', ascending: true },
+  answerOptions: { table: 'answer_options', order: 'position', ascending: true },
   courses: { table: 'courses', order: 'name', ascending: true },
   staff: { table: 'staff', order: 'created_at', ascending: true },
   campaigns: { table: 'campaigns', order: 'starts_on', ascending: true },
@@ -53,6 +55,8 @@ const TABLES: Record<Collection, TableSpec> = {
 /** Parents before children, so foreign keys hold while inserting; deletes run in reverse. */
 const WRITE_ORDER: readonly Collection[] = [
   'branches',
+  'classes',
+  'answerOptions',
   'courses',
   'staff',
   'campaigns',
@@ -196,7 +200,7 @@ export function codeFor(error: PostgrestError): ErrorCode {
   if (error.code === 'P0001' && text.includes('email_templates_limit')) return 'template_limit'
   if (error.code === '23505') {
     if (text.includes('leads_phone_key')) return 'duplicate_lead'
-    if (text.includes('payments_reference_uidx')) return 'duplicate_payment'
+    if (text.includes('payments_reference_uidx')) return 'duplicate_reference'
     if (text.includes('registrations_event_id_phone_key')) return 'already_registered'
     if (text.includes('staff_email_key')) return 'duplicate_email'
     if (text.includes('group_members_group_id_lead_id_key')) return 'already_in_group'

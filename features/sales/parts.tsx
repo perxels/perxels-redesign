@@ -1043,7 +1043,17 @@ export function useNames() {
   return {
     course: (id: string | null) => find(data.courses, id) || 'No course',
     branch: (id: string | null) => find(data.branches, id) || 'No branch',
+    /** The class's name, or '' when none is agreed. */
+    cls: (id: string | null) => find(data.classes, id),
+    /** The branch with its class when one is agreed: "Abuja, Weekday". */
+    branchClass: (branchId: string | null, classId: string | null) => {
+      const branch = find(data.branches, branchId) || 'No branch'
+      const cls = find(data.classes, classId)
+      return cls ? `${branch}, ${cls}` : branch
+    },
     staff: (id: string | null) => find(data.staff, id) || 'Unassigned',
     campaign: (id: string | null) => find(data.campaigns, id) || 'No campaign',
+    /** An answer's wording, or '' when there is none. */
+    answer: (id: string | null) => (id ? data.answerOptions.find((o) => o.id === id)?.label ?? '' : ''),
   }
 }

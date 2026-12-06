@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   BellIcon,
+  CameraIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
   HouseIcon,
@@ -35,7 +36,6 @@ import {
   type SetStateAction,
 } from 'react'
 import { toast } from 'sonner'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -76,6 +76,7 @@ import {
   SidebarMenuSubItem,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Toaster } from '@/components/ui/sonner'
@@ -90,8 +91,9 @@ import { continueTrail, crumb, sameTrail, type Crumb } from '@/lib/sales/trail'
 import { SalesStoreProvider, useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, type Role } from '@/lib/sales/types'
 import { ChangePasswordDialog } from './ChangePassword'
-import { initials, todayOn } from './format'
+import { todayOn } from './format'
 import { FollowUpReminders } from './reminders'
+import { PhotoDialog, StaffAvatar } from './StaffPhoto'
 import { useNow } from './use-now'
 import { useQueryState } from './use-query-state'
 
@@ -116,7 +118,8 @@ export function SalesRoot({ children }: { children: ReactNode }) {
           className="min-h-dvh bg-canvas font-sans text-foreground antialiased"
         >
           <TrailContext.Provider value={trailValue}>{children}</TrailContext.Provider>
-          <Toaster position="top-right" closeButton />
+          {/* Bottom-right: at the top it sat beside the search and bell and was easy to miss. */}
+          <Toaster position="bottom-right" closeButton />
         </div>
       </TooltipProvider>
     </SalesStoreProvider>
@@ -332,7 +335,11 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
   const { signOut } = useSales()
   const viewer = useViewer()
   const [changingPassword, setChangingPassword] = useState(false)
+  const [changingPhoto, setChangingPhoto] = useState(false)
   const path = router.pathname
+  // On phones the sidebar is a sheet that closes on every page change, so an area that only
+  // opened its pages after being visited cost two trips. There every area shows its pages.
+  const { isMobile } = useSidebar()
 
   return (
     <Sidebar>
@@ -378,7 +385,7 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
                         <span>{area.label}</span>
                       </Link>
                     </SidebarMenuButton>
-                    {!inArea && areaBadge > 0 && (
+                    {!inArea && !isMobile && areaBadge > 0 && (
                       <SidebarMenuBadge
                         className={cn(
                           'sales-pop top-2! right-2.5 rounded-md px-1.5 font-semibold',
@@ -391,7 +398,7 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
                         {areaBadge}
                       </SidebarMenuBadge>
                     )}
-                    {inArea && pages.length > 1 && (
+                    {(inArea || isMobile) && pages.length > 1 && (
                       <SidebarMenuSub className="mt-1 mb-1 gap-0.5">
                         {pages.map((p) => {
                           const badge = badges[p.href]?.n ?? 0
@@ -431,11 +438,7 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
               size="lg"
               className="h-14 rounded-lg border bg-card px-2.5 data-[state=open]:bg-sidebar-accent"
             >
-              <Avatar className="size-9 rounded-full">
-                <AvatarFallback className="rounded-full bg-brand text-brand-foreground">
-                  {initials(viewer.name)}
-                </AvatarFallback>
-              </Avatar>
+              <StaffAvatar person={viewer} />
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate text-sm font-medium">
                   {viewer.name}
@@ -484,6 +487,10 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
               </>
             )}
             <DropdownMenuGroup>
+              <DropdownMenuItem onSelect={() => setChangingPhoto(true)}>
+                <CameraIcon />
+                {viewer.avatar ? 'Change photo' : 'Add a photo'}
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setChangingPassword(true)}>
                 <KeyRoundIcon />
                 Change password
@@ -500,6 +507,7 @@ function AppSidebar({ badges }: { badges: Record<string, Badge> }) {
           </DropdownMenuContent>
         </DropdownMenu>
         {changingPassword && <ChangePasswordDialog onClose={() => setChangingPassword(false)} />}
+        {changingPhoto && <PhotoDialog person={viewer} onClose={() => setChangingPhoto(false)} />}
       </SidebarFooter>
     </Sidebar>
   )

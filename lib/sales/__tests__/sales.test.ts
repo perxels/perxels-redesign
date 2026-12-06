@@ -4,6 +4,7 @@ import {
   addEvent,
   addGroupMember,
   addLead,
+  cancelPayment,
   deleteEvent,
   logAttendeeCall,
   logCall,
@@ -15,8 +16,11 @@ import {
   removeAttendee,
   removeGroupMember,
   saveAttendance,
+  saveClass,
   saveGroup,
+  setAnswer,
   updateAttendee,
+  updateLead,
   updateStaff,
   type Ctx,
 } from '../actions'
@@ -26,8 +30,10 @@ import { UNLABELLED_COLUMNS, commitImport, guessMapping, parseDate, prepareRows,
 import { normalizePhone } from '../phone'
 import {
   attendeeRows,
+  answerBreakdown,
   buildIndex,
   deriveStage,
+  lossBy,
   eventResults,
   funnel,
   isConnected,
@@ -41,13 +47,20 @@ import {
 } from '../selectors'
 import type { AttendeeLead, CrmData, CrmEvent, Lead, Payment, Registration, Staff } from '../types'
 
-const admin: Staff = { id: 'a', name: 'Admin', email: 'a@example.com', role: 'admin', branchId: null, active: true, createdAt: '2026-01-01T00:00:00Z' }
+const admin: Staff = { id: 'a', name: 'Admin', email: 'a@example.com', role: 'admin', branchId: null, active: true, createdAt: '2026-01-01T00:00:00Z', avatar: null }
 const seller: Staff = { ...admin, id: 's', name: 'Seller', email: 's@example.com', role: 'sales' }
 const ctx: Ctx = { actor: admin, now: '2026-11-20T10:00:00.000Z' }
 
 function data(): CrmData {
   return {
     branches: [{ id: 'yaba', name: 'Yaba' }],
+    classes: [{ id: 'yaba-weekend', branchId: 'yaba', name: 'Weekend' }],
+    answerOptions: [
+      { id: 'objection-financial', question: 'objection', label: 'Financial constraints', isReason: true, hidden: false, position: 1 },
+      { id: 'objection-comparing', question: 'objection', label: 'Still comparing other schools', isReason: true, hidden: false, position: 2 },
+      { id: 'objection-none', question: 'objection', label: 'No objection', isReason: false, hidden: false, position: 3 },
+      { id: 'join-quality', question: 'join_reason', label: 'Quality training', isReason: true, hidden: false, position: 1 },
+    ],
     courses: [{ id: 'uiux', name: 'UI/UX Design', slotFee: 10000, schoolFee: 200000 }],
     // Copies, so a test that edits an account cannot change it for the tests after it.
     staff: [{ ...admin }, { ...seller }],
@@ -555,7 +568,7 @@ describe('first call on new leads', () => {
     const d = data()
     const l = lead(d)
     assert.equal(isUntouched(buildIndex(d), l), true)
-    assert.ok(logCall(d, ctx, { leadId: l.id, outcome: 'no_answer', outcomeDetail: '', note: '', status: null, temperature: null, followUpOn: null, followUpTime: null, completesFollowUpId: null, lost: null }).ok)
+    assert.ok(logCall(d, ctx, { leadId: l.id, outcome: 'no_answer', outcomeDetail: '', note: '', objectionId: null, temperature: null, followUpOn: null, followUpTime: null, completesFollowUpId: null, lost: null }).ok)
     assert.equal(isUntouched(buildIndex(d), l), false)
   })
 
@@ -633,7 +646,7 @@ describe('one person, one lead', () => {
 })
 
 describe('call outcomes', () => {
-  const base = { outcomeDetail: '', note: '', status: null, temperature: null, followUpOn: null, followUpTime: null, completesFollowUpId: null, lost: null }
+  const base = { outcomeDetail: '', note: '', objectionId: null, temperature: null, followUpOn: null, followUpTime: null, completesFollowUpId: null, lost: null }
 
   it("needs the caller's own words when nothing else fits", () => {
     const d = data()
@@ -661,21 +674,32 @@ describe('call outcomes', () => {
     assert.equal(isConnected(d.calls[1]), true)
   })
 
-  it('keeps the status from a conversation on the lead and in its history', () => {
+  it('keeps why they have not joined from a conversation on the lead and in its history', () => {
     const d = data()
     const l = lead(d)
-    assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered', status: 'waiting_payment' }).ok)
-    assert.equal(l.status, 'waiting_payment')
-    assert.ok(d.activities.some((a) => a.leadId === l.id && a.kind === 'status' && a.text === 'Status: Waiting for payment'))
+    assert.ok(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered', objectionId: 'objection-financial' }).ok)
+    assert.equal(l.objectionId, 'objection-financial')
+    assert.ok(d.activities.some((a) => a.leadId === l.id && a.kind === 'status' && a.text === 'Not joined yet because: Financial constraints'))
   })
 
-  it('refuses a status or temperature when there was no conversation', () => {
+  it('refuses an objection or temperature when there was no conversation', () => {
     const d = data()
     const l = lead(d)
-    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'unable_to_talk', status: 'interested' }).ok, false)
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'unable_to_talk', objectionId: 'objection-financial' }).ok, false)
     assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'no_answer', temperature: 'hot' }).ok, false)
-    assert.equal(l.status, null)
+    assert.equal(l.objectionId, null)
     assert.equal(d.calls.length, 0)
+  })
+
+  it('refuses an answer from the other question, an unknown one, or a newly hidden one, saving nothing', () => {
+    const d = data()
+    const l = lead(d)
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered', objectionId: 'join-quality' }).ok, false)
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered', objectionId: 'made-up' }).ok, false)
+    d.answerOptions[1].hidden = true
+    assert.equal(logCall(d, ctx, { ...base, leadId: l.id, outcome: 'answered', objectionId: 'objection-comparing' }).ok, false)
+    assert.equal(d.calls.length, 0)
+    assert.equal(l.objectionId, null)
   })
 
   it('schedules every requested callback, keeping the note on the follow-up', () => {
@@ -1040,5 +1064,208 @@ describe('attendance sheets', () => {
   it('reads a person column as a header row', () => {
     assert.ok(isAttendanceHeader(['Name (Original Name)', 'User Email', 'Join Time']))
     assert.equal(isAttendanceHeader(['Meeting ID', 'Topic', 'Host Name']), false)
+  })
+})
+
+describe('branch classes', () => {
+  it("keeps a lead's class inside its branch, and drops it when the branch changes", () => {
+    const d = data()
+    d.branches.push({ id: 'ikeja', name: 'Ikeja' })
+    const l = lead(d)
+    assert.equal(l.classId, null, 'the form gives a branch only')
+    assert.ok(updateLead(d, ctx, l.id, { classId: 'yaba-weekend' }).ok)
+    assert.equal(l.classId, 'yaba-weekend')
+
+    d.classes.push({ id: 'ikeja-weekday', branchId: 'ikeja', name: 'Weekday' })
+    const wrong = updateLead(d, ctx, l.id, { classId: 'ikeja-weekday' })
+    assert.ok(!wrong.ok && wrong.code === 'invalid', "another branch's class is refused")
+    assert.equal(l.classId, 'yaba-weekend')
+
+    assert.ok(updateLead(d, ctx, l.id, { branchId: 'ikeja' }).ok)
+    assert.equal(l.classId, null, "moving branch clears the old branch's class")
+    assert.ok(updateLead(d, ctx, l.id, { branchId: 'yaba', classId: 'yaba-weekend' }).ok, 'branch and class change together')
+    assert.equal(l.classId, 'yaba-weekend')
+  })
+
+  it('refuses a new lead whose class belongs to another branch', () => {
+    const d = data()
+    const r = addLead(d, ctx, {
+      name: 'Kemi',
+      phone: '08030000001',
+      email: null,
+      courseId: null,
+      branchId: null,
+      classId: 'yaba-weekend',
+      source: 'instagram',
+      campaignId: null,
+      assignedTo: null,
+      cohort: null,
+      enquiredAt: ctx.now,
+      notes: '',
+      readiness: null,
+      affordability: null,
+      paymentPlan: null,
+      occupation: null,
+    })
+    assert.ok(!r.ok && r.code === 'invalid')
+  })
+
+  it('lets admins add classes with names unique within the branch', () => {
+    const d = data()
+    assert.ok(saveClass(d, ctx, { id: null, branchId: 'yaba', name: 'Weekday' }).ok)
+    const twice = saveClass(d, ctx, { id: null, branchId: 'yaba', name: ' weekday ' })
+    assert.ok(!twice.ok && twice.code === 'invalid')
+    const seller = d.staff.find((s) => s.id === 's')
+    assert.ok(seller)
+    const refused = saveClass(d, { ...ctx, actor: seller }, { id: null, branchId: 'yaba', name: 'Evening' })
+    assert.ok(!refused.ok && refused.code === 'forbidden')
+  })
+
+  it('imports the branch from the form, and the class too when the cell names one', () => {
+    const d = data()
+    const mapping: Mapping = {
+      name: 'Name',
+      phone: 'Phone',
+      email: null,
+      course: null,
+      branch: 'Location',
+      source: null,
+      campaign: null,
+      date: null,
+      readiness: null,
+      affordability: null,
+      paymentPlan: null,
+      occupation: null,
+      notes: null,
+    }
+    const rows = prepareRows(
+      [
+        { Name: 'Bola', Phone: '08035550001', Location: 'Yaba' },
+        { Name: 'Chi', Phone: '08035550002', Location: 'Yaba - Weekend' },
+      ],
+      mapping,
+      d,
+      { source: 'other', campaignId: null, courseId: null, branchId: null },
+      ctx.now,
+    )
+    assert.deepEqual(rows.map((r) => [r.branchId, r.classId]), [['yaba', null], ['yaba', 'yaba-weekend']])
+    assert.ok(commitImport(d, ctx, rows, { kind: 'none' }, null).ok)
+    assert.equal(d.leads.find((l) => l.name === 'Chi')?.classId, 'yaba-weekend')
+  })
+})
+
+describe('reactivated leads keep why they left', () => {
+  it('still counts a won-back lead in the reasons and steps, but not as still lost', () => {
+    const d = data()
+    const l = lead(d)
+    assert.ok(markLost(d, ctx, l.id, 'affordability', 'Salary late').ok)
+    assert.ok(recoverLead(d, ctx, l.id).ok)
+    const ix = buildIndex(d)
+    assert.deepEqual(lossBy(ix, d.leads, 'reason'), [{ key: 'affordability', enquiries: 1, lost: 1 }])
+    assert.deepEqual(lossBy(ix, d.leads, 'stage'), [{ key: 'enquiry', enquiries: 1, lost: 1 }])
+    assert.deepEqual(lossBy(ix, d.leads, 'branch'), [{ key: 'yaba', enquiries: 1, lost: 0 }], 'loss rates count only those still lost')
+  })
+})
+
+describe('payment references', () => {
+  const input = (leadId: string, reference: string) => ({ leadId, kind: 'school_fee' as const, amount: 10000, paidOn: '2026-11-05', reference, courseStartsOn: null })
+
+  it('refuses filler like "null" typed to get past the field', () => {
+    const d = data()
+    const l = lead(d)
+    for (const ref of ['null', 'NULL', 'n/a', 'N.A', '-', '000', 'none']) {
+      const r = recordPayment(d, ctx, input(l.id, ref))
+      assert.ok(!r.ok && r.code === 'placeholder_reference', ref)
+    }
+    assert.ok(recordPayment(d, ctx, input(l.id, 'FT2611050001')).ok)
+  })
+
+  it('names a reused reference as such and points at the lead who already has it', () => {
+    const d = data()
+    const first = lead(d)
+    const second = lead(d, '08030000002')
+    assert.ok(recordPayment(d, ctx, input(first.id, 'FT1')).ok)
+    const r = recordPayment(d, ctx, { ...input(second.id, ' ft1 '), paidOn: '2026-11-06' })
+    assert.ok(!r.ok && r.code === 'duplicate_reference')
+    assert.equal(r.ref, first.id)
+  })
+})
+
+describe('cancelling a payment recorded by mistake', () => {
+  const input = (leadId: string, amount: number) => ({ leadId, kind: 'school_fee' as const, amount, paidOn: '2026-11-05', reference: 'FT2611050009', courseStartsOn: null })
+
+  it('stops it counting, keeps it on record, and lets the reference be recorded again on the right lead', () => {
+    const d = data()
+    const wrong = lead(d)
+    const right = lead(d, '08030000002')
+    const first = recordPayment(d, ctx, input(wrong.id, 100000))
+    assert.ok(first.ok)
+    assert.equal(buildIndex(d).stageOf(wrong), 'school_fee')
+    // The reference is taken until the mistake is cancelled.
+    assert.equal(recordPayment(d, ctx, input(right.id, 80000)).ok, false)
+
+    assert.ok(cancelPayment(d, ctx, first.value.id, ' Recorded on the wrong lead ').ok)
+    assert.equal(first.value.status, 'rejected')
+    assert.equal(first.value.rejectReason, 'Recorded on the wrong lead')
+    assert.equal(first.value.reviewedBy, admin.id)
+    assert.equal(verifiedTotals(d.payments).get(wrong.id), undefined, 'a cancelled payment pays nothing')
+    assert.notEqual(buildIndex(d).stageOf(wrong), 'school_fee')
+    assert.ok(d.audit.some((a) => a.entityId === first.value.id && a.action === 'cancelled'))
+
+    const again = recordPayment(d, ctx, input(right.id, 80000))
+    assert.ok(again.ok)
+    assert.equal(verifiedTotals(d.payments).get(right.id)?.school, 80000)
+  })
+
+  it('needs a reason, cancels once, and is kept to admins and finance', () => {
+    const d = data()
+    const l = lead(d)
+    const p = recordPayment(d, ctx, input(l.id, 50000))
+    assert.ok(p.ok)
+    assert.equal(cancelPayment(d, ctx, p.value.id, '   ').ok, false)
+    const asSeller = cancelPayment(d, { ...ctx, actor: seller }, p.value.id, 'Wrong amount')
+    assert.ok(!asSeller.ok && asSeller.code === 'forbidden')
+    const asFinance = cancelPayment(d, { ...ctx, actor: { ...admin, id: 'f', role: 'finance' } }, p.value.id, 'Wrong amount')
+    assert.ok(asFinance.ok)
+    const twice = cancelPayment(d, ctx, p.value.id, 'Wrong amount')
+    assert.ok(!twice.ok && twice.code === 'already_cancelled')
+  })
+})
+
+describe('answers to the two questions', () => {
+  it('keeps a hidden answer on the leads that gave it, but offers it to nobody new', () => {
+    const d = data()
+    const a = lead(d)
+    const b = lead(d, '08030000002')
+    assert.ok(setAnswer(d, ctx, a.id, 'join_reason', 'join-quality').ok)
+    d.answerOptions[3].hidden = true
+    assert.ok(setAnswer(d, ctx, a.id, 'join_reason', 'join-quality').ok, 'saving the lead again keeps its answer')
+    assert.equal(setAnswer(d, ctx, b.id, 'join_reason', 'join-quality').ok, false)
+    assert.equal(setAnswer(d, ctx, b.id, 'join_reason', 'objection-financial').ok, false, 'an answer from the other question')
+    assert.equal(a.joinReasonId, 'join-quality')
+    assert.equal(d.activities.filter((x) => x.leadId === a.id && x.text === 'Chose Perxels for: Quality training').length, 1, 'no new history line when nothing changed')
+  })
+
+  it('counts each lead once, keeps non-reasons apart, and still counts hidden answers', () => {
+    const d = data()
+    const leads = ['08030000001', '08030000002', '08030000003', '08030000004', '08030000005'].map((p) => lead(d, p))
+    const answers = ['objection-comparing', 'objection-financial', 'objection-comparing', 'objection-none', null]
+    leads.forEach((l, i) => {
+      l.objectionId = answers[i]
+    })
+    d.answerOptions[1].hidden = true
+    const b = answerBreakdown(leads, d.answerOptions, (l) => l.objectionId)
+    assert.deepEqual(
+      b.reasons.map((r) => [r.option.id, r.leads]),
+      [
+        ['objection-comparing', 2],
+        ['objection-financial', 1],
+      ],
+    )
+    assert.deepEqual(
+      b.others.map((r) => [r.option.id, r.leads]),
+      [['objection-none', 1]],
+    )
+    assert.equal(b.unanswered, 1)
   })
 })

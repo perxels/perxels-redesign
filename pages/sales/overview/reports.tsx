@@ -5,9 +5,21 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
 import { money, monthLabel, num, pct, thisMonth } from '@/features/sales/format'
-import { EmptyState, MonthColumns, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
+import { BarList, EmptyState, MonthColumns, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
-import { monthOf, monthlyTrend, ratio, report, sum, type ReportDimension, type ReportRow } from '@/lib/sales/selectors'
+import {
+  answerBreakdown,
+  monthOf,
+  monthlyTrend,
+  notJoinedYet,
+  ratio,
+  report,
+  scopedLeads,
+  sum,
+  type AnswerBreakdown,
+  type ReportDimension,
+  type ReportRow,
+} from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, type Source } from '@/lib/sales/types'
 
@@ -19,6 +31,25 @@ const DIMS: { value: ReportDimension; label: string }[] = [
   { value: 'source', label: 'Source' },
   { value: 'campaign', label: 'Campaign' },
 ]
+
+/** The answers that are not bars ("No objection", no answer yet), so the chart's total is still accounted for. */
+function besideBars(b: AnswerBreakdown, unansweredLabel: string | null) {
+  const parts = b.others.map((o) => `${num(o.leads)} ${o.option.label}`)
+  if (unansweredLabel && b.unanswered > 0) parts.push(`${num(b.unanswered)} ${unansweredLabel}`)
+  return parts.length ? ` Not in the bars: ${parts.join(', ')}.` : ''
+}
+
+function AnswerChart({ title, description, breakdown }: { title: string; description: string; breakdown: AnswerBreakdown }) {
+  return (
+    <Section title={title} description={description}>
+      {breakdown.reasons.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No reasons given yet in this view.</p>
+      ) : (
+        <BarList total={sum(breakdown.reasons.map((r) => r.leads))} rows={breakdown.reasons.map((r) => ({ label: r.option.label, value: r.leads }))} />
+      )}
+    </Section>
+  )
+}
 
 /** Spreadsheet apps run cells starting with = + - @ as formulas; imported names must not. */
 function csvCell(v: string | number) {
@@ -36,6 +67,18 @@ function Reports() {
   const dim = (DIMS.find((d) => d.value === dimParam)?.value ?? 'month') as ReportDimension
 
   const rows = useMemo(() => report(ix, viewer, scope, dim), [ix, viewer, scope, dim])
+  const answers = useMemo(() => {
+    const leads = scopedLeads(ix, viewer, scope)
+    const optionsFor = (q: 'objection' | 'join_reason') => ix.data.answerOptions.filter((o) => o.question === q)
+    const waiting = leads.filter((l) => notJoinedYet(ix, l))
+    const asked = leads.filter((l) => l.joinReasonId !== null)
+    return {
+      waiting: waiting.length,
+      asked: asked.length,
+      objection: answerBreakdown(waiting, optionsFor('objection'), (l) => l.objectionId),
+      joinReason: answerBreakdown(asked, optionsFor('join_reason'), (l) => l.joinReasonId),
+    }
+  }, [ix, viewer, scope])
   const trend = useMemo(() => monthlyTrend(ix, viewer, scope, scope.period ? monthOf(scope.period.to) : thisMonth(), 12), [ix, viewer, scope])
 
   const label = (r: ReportRow) => {
@@ -162,6 +205,18 @@ function Reports() {
           <Section title="Twelve months of enquiries">
             <MonthColumns points={trend} />
           </Section>
+          <div className="grid gap-10 lg:grid-cols-2">
+            <AnswerChart
+              title="Why leads haven't joined yet"
+              description={`The latest answer from each of the ${num(answers.waiting)} leads in this view who are not lost and have not paid the slot fee. Answers are given when a call is logged.${besideBars(answers.objection, 'not yet established')}`}
+              breakdown={answers.objection}
+            />
+            <AnswerChart
+              title="Why students chose Perxels"
+              description={`From the ${num(answers.asked)} leads in this view asked when they joined a WhatsApp group.${besideBars(answers.joinReason, null)}`}
+              breakdown={answers.joinReason}
+            />
+          </div>
         </>
       )}
     </AppShell>

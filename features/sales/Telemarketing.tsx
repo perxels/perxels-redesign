@@ -14,7 +14,7 @@ import { EmptyState, FigureRow, FilterSelect, Meter, Section, useNames, type Fig
 import { useQueryState } from '@/features/sales/use-query-state'
 import { PeriodFilter, usePeriod } from '@/features/sales/period'
 import { FIRST_CALL_HOURS, HEALTH_WINDOW_DAYS, teamHealth, type HealthLevel, type TelemarketerHealth } from '@/lib/sales/attention'
-import { FLAG_TEXT, TAP_BEFORE_MS, TOO_FAST_MS, callChecksByStaff, type CallFlag, type StaffCallCheck } from '@/lib/sales/checks'
+import { FLAG_TEXT, TOO_FAST_MS, callChecksByStaff, type CallFlag, type StaffCallCheck } from '@/lib/sales/checks'
 import {
   addDays,
   canSeeLead,
@@ -32,6 +32,7 @@ import {
 } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { CALL_OUTCOMES, LABELS, type Call } from '@/lib/sales/types'
+import { StaffAvatar } from './StaffPhoto'
 
 const HEALTH_STYLE: Record<HealthLevel, { label: string; badge: string; row: string }> = {
   critical: { label: 'Needs help now', badge: 'bg-destructive-soft text-destructive', row: 'bg-destructive-soft/50 hover:bg-destructive-soft/70' },
@@ -219,7 +220,7 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
               ...(!seller
                 ? [
                     { header: 'Caller', cell: (c: Call) => names.staff(c.by) },
-                    { header: 'Check', cell: (c: Call) => <CallCheckCell call={c} since={ix.callChecks.since} flags={ix.callChecks.flags.get(c.id)} /> },
+                    { header: 'Call check', cell: (c: Call) => <CallCheckCell call={c} since={ix.callChecks.since} flags={ix.callChecks.flags.get(c.id)} /> },
                   ]
                 : []),
               { header: 'Note', card: 'wide', className: 'max-w-96 whitespace-normal text-muted-foreground', cell: (c) => c.note || <span className="text-muted-foreground">No note</span> },
@@ -231,11 +232,40 @@ export function Telemarketing({ view }: { view: 'team' | 'log' }) {
   )
 }
 
-const CHECKS_NOTE = `Call checks compare each logged call with taps on the CRM's Call or WhatsApp links for that person, up to ${TAP_BEFORE_MS / 3_600_000} hours before. They flag calls with no tap, and calls logged under ${TOO_FAST_MS / 1000} seconds after the previous one. A flag is a question to ask, not proof: a tap shows the link was opened, not that anyone answered.`
+/** What Health and Call checks look at, folded away under the team table so the heading stays short. */
+function HowItWorks() {
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-muted-foreground">How Health and Call checks work</summary>
+      <dl className="mt-3 grid gap-4 md:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <dt className="font-medium">Health</dt>
+          <dd className="text-muted-foreground">{`The last ${HEALTH_WINDOW_DAYS} days, whatever period is chosen. It flags:`}</dd>
+          <dd>
+            <ul className="list-disc pl-5 text-muted-foreground">
+              <li>{`New leads not called within ${FIRST_CALL_HOURS} hours`}</li>
+              <li>Fewer calls than the team&apos;s typical number</li>
+              <li>Reaching far fewer people than the team does</li>
+              <li>Group members past the slot-fee deadline</li>
+              <li>Students starting soon without a school fee</li>
+              <li>Overdue follow-ups</li>
+            </ul>
+          </dd>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <dt className="font-medium">Call checks</dt>
+          <dd className="text-muted-foreground">
+            {`Whether each call was made from the CRM's Call or WhatsApp button, and calls logged under ${TOO_FAST_MS / 1000} seconds apart. A flag is something to ask about, not proof.`}
+          </dd>
+        </div>
+      </dl>
+    </details>
+  )
+}
 
 function CallCheckCell({ call, since, flags }: { call: Call; since: string | null; flags: CallFlag[] | undefined }) {
-  if (!since || call.at < since) return <span className="text-sm text-muted-foreground">Before checks began</span>
-  if (!flags) return <span className="text-sm text-muted-foreground">Tap recorded</span>
+  if (!since || call.at < since) return <span className="text-sm text-muted-foreground">Not checked</span>
+  if (!flags) return <span className="text-sm text-muted-foreground">Called from CRM</span>
   return (
     <ul className="flex flex-col gap-0.5 text-sm text-warning">
       {flags.map((f) => (
@@ -246,13 +276,13 @@ function CallCheckCell({ call, since, flags }: { call: Call; since: string | nul
 }
 
 function ChecksCell({ check, since }: { check: StaffCallCheck | undefined; since: string | null }) {
-  if (!since) return <span className="text-sm text-muted-foreground">Starts with the first tap</span>
+  if (!since) return <span className="text-sm text-muted-foreground">Not started yet</span>
   if (!check || check.checked === 0) return <span className="text-sm text-muted-foreground">No calls to check</span>
-  if (check.noTap === 0 && check.tooFast === 0) return <span className="text-sm text-success">{`All ${num(check.checked)} backed by a tap`}</span>
+  if (check.noTap === 0 && check.tooFast === 0) return <span className="text-sm text-success">{`All ${num(check.checked)} called from CRM`}</span>
   return (
     <ul className="flex flex-col gap-0.5 text-sm text-warning">
-      {check.noTap > 0 && <li>{`${num(check.noTap)} of ${num(check.checked)} with no tap`}</li>}
-      {check.tooFast > 0 && <li>{`${num(check.tooFast)} logged seconds apart`}</li>}
+      {check.noTap > 0 && <li>{`${num(check.noTap)} of ${num(check.checked)} not called from CRM`}</li>}
+      {check.tooFast > 0 && <li>{`${num(check.tooFast)} logged too quickly`}</li>}
     </ul>
   )
 }
@@ -282,7 +312,7 @@ function TeamTable({
       description={
         seller
           ? 'A slot fee counts once, on the day the first one was verified.'
-          : `Health looks at the last ${HEALTH_WINDOW_DAYS} days whatever the period: new leads left uncalled past ${FIRST_CALL_HOURS} hours, calls against the team's middle figure, unpaid group members past the deadline, school fees due before a class starts, and overdue follow-ups. ${CHECKS_NOTE} Select a name for their day-by-day view.`
+          : 'Select a name for their day-by-day view.'
       }
     >
       <Table>
@@ -307,13 +337,16 @@ function TeamTable({
             return (
               <TableRow key={r.staff.id} className={cn(h && HEALTH_STYLE[h.level].row)}>
                 <TableCell className="sticky left-0 z-1 bg-inherit font-medium">
-                  {seller ? (
-                    r.staff.name
-                  ) : (
-                    <Link href={{ pathname: router.pathname, query: { ...router.query, who: r.staff.id } }} className="underline-offset-4 hover:underline" shallow scroll={false}>
-                      {r.staff.name}
-                    </Link>
-                  )}
+                  <span className="flex items-center gap-2.5">
+                    <StaffAvatar person={r.staff} className="size-7 shrink-0 text-xs" />
+                    {seller ? (
+                      r.staff.name
+                    ) : (
+                      <Link href={{ pathname: router.pathname, query: { ...router.query, who: r.staff.id } }} className="underline-offset-4 hover:underline" shallow scroll={false}>
+                        {r.staff.name}
+                      </Link>
+                    )}
+                  </span>
                 </TableCell>
                 {!seller && (
                   <TableCell className="max-w-72 whitespace-normal">
@@ -378,6 +411,7 @@ function TeamTable({
           )}
         </TableBody>
       </Table>
+      {!seller && <HowItWorks />}
     </Section>
   )
 }
