@@ -61,7 +61,9 @@ const CAPABILITIES: Record<Role, readonly Capability[]> = {
   // everyone who sees the events section; the database allows the same roles.
   // Masterclass emails go out through pages/api/sales/event-emails.ts, which allows the same
   // two roles; templates are admin-only there and in the database.
-  sales: ['record_payment', 'manage_groups', 'manage_attendees', 'send_event_emails'],
+  // Telemarketers import lead sheets themselves rather than wait for an admin (client, 2026-12-07);
+  // every lead they bring in is theirs (addLead), as the database insists.
+  sales: ['import_leads', 'record_payment', 'manage_groups', 'manage_attendees', 'send_event_emails'],
   branch_manager: ['import_leads', 'assign_leads', 'record_payment', 'manage_events', 'manage_attendees', 'manage_groups'],
   marketing: ['import_leads', 'manage_marketing', 'manage_events', 'manage_attendees'],
   // Cancelling a payment takes money out of the figures, so it is kept to the two roles that

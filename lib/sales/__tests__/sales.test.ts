@@ -26,7 +26,7 @@ import {
 } from '../actions'
 import { isAttendanceHeader, matchAttendance } from '../attendance'
 import { attentionFor, firstCallStatus, memberRows, schoolFeeWatch, slotFeeWatch, teamHealth } from '../attention'
-import { UNLABELLED_COLUMNS, commitImport, guessMapping, parseDate, prepareRows, type Mapping } from '../import'
+import { UNLABELLED_COLUMNS, commitImport, guessMapping, markLeadsOnFile, parseDate, prepareRows, type Mapping } from '../import'
 import { normalizePhone } from '../phone'
 import {
   attendeeRows,
@@ -323,6 +323,34 @@ describe('spreadsheet import', () => {
     assert.deepEqual(new Set(created.map((l) => l.assignedTo)), new Set(['s', 's2']))
     assert.equal(d.leads.find((l) => l.id === existing.id)?.touchpoints.length, 1)
     assert.equal(d.leads.find((l) => l.id === existing.id)?.source, 'instagram', 'original source is preserved')
+  })
+
+  it("keeps a telemarketer's imported leads as their own and skips leads they cannot see", () => {
+    const d = data()
+    d.staff.push({ ...seller, id: 's2', email: 's2@example.com' })
+    lead(d, '08035550000') // assigned to the seller
+    const rows = prepareRows(
+      [
+        { Name: 'Mine again', Phone: '08035550000', Course: '', Source: '', Date: '' },
+        { Name: "A colleague's", Phone: '08035550001', Course: '', Source: '', Date: '' },
+        { Name: 'New', Phone: '08035550002', Course: '', Source: '', Date: '' },
+      ],
+      mapping,
+      d,
+      defaults,
+      ctx.now,
+    )
+    // What crm_leads_on_file answers: every number on file, the seller's own lead included.
+    const checked = markLeadsOnFile(rows, new Set([normalizePhone('08035550000') ?? '', normalizePhone('08035550001') ?? '']))
+    assert.equal(checked[0].errors.length, 0, 'a visible lead stays a repeat enquiry')
+    assert.equal(checked[1].errors.length, 1)
+    assert.equal(checked[2].errors.length, 0)
+
+    const sellerCtx: Ctx = { actor: seller, now: ctx.now }
+    const result = commitImport(d, sellerCtx, checked, { kind: 'even' }, null)
+    assert.ok(result.ok)
+    assert.deepEqual(result.value, { created: 1, repeats: 1, skipped: 1, registered: 0 })
+    assert.equal(d.leads.find((l) => l.phone === normalizePhone('08035550002'))?.assignedTo, seller.id)
   })
 })
 

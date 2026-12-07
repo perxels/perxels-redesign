@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -18,11 +18,13 @@ import {
   IMPORT_FIELDS,
   commitImport,
   guessMapping,
+  markLeadsOnFile,
   prepareRows,
   type Assignment,
   type ImportSummary,
   type Mapping,
 } from '@/lib/sales/import'
+import { seesEveryLead } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import { LABELS, SOURCES, type Source } from '@/lib/sales/types'
 
@@ -69,7 +71,7 @@ function Pick({
 }
 
 function ImportLeads() {
-  const { data, run, whenSaved } = useSales()
+  const { data, run, whenSaved, leadsOnFile } = useSales()
   const viewer = useViewer()
   const names = useNames()
   const [file, setFile] = useState<{ name: string; size: number } | null>(null)
@@ -94,8 +96,9 @@ function ImportLeads() {
   const importId = useRef(0)
 
   const sellers = data.staff.filter((s) => s.active && s.role === 'sales')
-  // Telemarketers bring in event sign-up sheets but not lead sheets.
   const leadsAllowed = can(viewer.role, 'import_leads')
+  // A telemarketer's new leads are always their own (addLead), so there is nobody to share them with.
+  const sharesLeads = viewer.role !== 'sales'
   const eventsAllowed = can(viewer.role, 'manage_attendees') && data.events.length > 0
   // Attendees keep only their contact details as fields; every other column is kept as an answer.
   const fields = eventId || !leadsAllowed ? (['name', 'phone', 'email'] as const) : IMPORT_FIELDS
@@ -128,13 +131,46 @@ function ImportLeads() {
     setMapping(null)
   }
 
-  const prepared = useMemo(
+  const parsed = useMemo(
     () =>
       sheet && mapping
         ? prepareRows(sheet.rows, mapping, data, { source, campaignId, courseId, branchId }, new Date().toISOString())
         : [],
     [sheet, mapping, data, source, campaignId, courseId, branchId],
   )
+  // Rows that would become new leads are checked against leads this viewer cannot see, which the
+  // local data does not hold. Keyed by the values asked about, so a reply to an older question is dropped.
+  const lookup = useMemo(() => {
+    if (eventId || !leadsAllowed || seesEveryLead(viewer.role)) return null
+    const phones = new Set<string>()
+    const emails = new Set<string>()
+    for (const r of parsed) {
+      if (r.errors.length || r.repeatOfLine !== null || r.existingLeadId || !r.phone) continue
+      phones.add(r.phone)
+      if (r.email) emails.add(r.email)
+    }
+    const value = { phones: Array.from(phones).sort(), emails: Array.from(emails).sort() }
+    return { ...value, key: JSON.stringify(value) }
+  }, [parsed, eventId, leadsAllowed, viewer.role])
+  const [lookupReply, setLookupReply] = useState<{ key: string; found: Set<string> | null } | null>(null)
+  useEffect(() => {
+    if (!lookup) return
+    let current = true
+    void leadsOnFile(lookup.phones, lookup.emails).then((r) => {
+      if (!current) return
+      // A refusal shows as the alert in "Check before importing", which also blocks the import.
+      setLookupReply({ key: lookup.key, found: r.ok ? r.value : null })
+    })
+    return () => {
+      current = false
+    }
+    // lookup.key stands for phones and emails; a new object with the same values must not ask again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookup?.key, leadsOnFile])
+  const checked = lookup && lookupReply?.key === lookup.key ? lookupReply : null
+  const checking = lookup !== null && checked === null
+  const checkFailed = checked !== null && checked.found === null
+  const prepared = useMemo(() => (checked?.found ? markLeadsOnFile(parsed, checked.found) : parsed), [parsed, checked])
   // An event sheet registers attendees instead of creating leads, so "new" and "repeat"
   // mean new to the event and already signed up for it.
   const counts = useMemo(() => {
@@ -309,17 +345,19 @@ function ImportLeads() {
                   {data.campaigns.length > 0 && (
                     <Pick id="def-campaign" label={FIELD_LABELS.campaign} value={campaignId} onChange={setCampaignId} noneLabel="None" options={data.campaigns.map((c) => ({ value: c.id, label: c.name }))} />
                   )}
-                  <Pick
-                    id="def-assign"
-                    label="Share new leads with"
-                    value={assign === NONE ? null : assign}
-                    onChange={(v) => setAssign(v ?? NONE)}
-                    noneLabel="Nobody yet"
-                    options={[
-                      ...(sellers.length > 0 ? [{ value: 'even', label: `All telemarketers, evenly (${sellers.length})` }] : []),
-                      ...sellers.map((s) => ({ value: s.id, label: s.name })),
-                    ]}
-                  />
+                  {sharesLeads && (
+                    <Pick
+                      id="def-assign"
+                      label="Share new leads with"
+                      value={assign === NONE ? null : assign}
+                      onChange={(v) => setAssign(v ?? NONE)}
+                      noneLabel="Nobody yet"
+                      options={[
+                        ...(sellers.length > 0 ? [{ value: 'even', label: `All telemarketers, evenly (${sellers.length})` }] : []),
+                        ...sellers.map((s) => ({ value: s.id, label: s.name })),
+                      ]}
+                    />
+                  )}
                     </>
                   )}
                 </FieldGroup>
@@ -340,6 +378,12 @@ function ImportLeads() {
                 {needsMapping ? (
                   <Alert variant="destructive">
                     <AlertDescription>Match the name and phone columns to continue.</AlertDescription>
+                  </Alert>
+                ) : checkFailed ? (
+                  <Alert variant="destructive" role="alert">
+                    <AlertDescription>
+                      {"Could not check whether these people are already someone else's leads, so nothing can be imported yet. Choose the file again to retry."}
+                    </AlertDescription>
                   </Alert>
                 ) : (
                   problems.length > 0 && (
@@ -373,11 +417,19 @@ function ImportLeads() {
                 <div className="flex flex-wrap items-center gap-3">
                   <Button
                     type="button"
-                    disabled={needsMapping || (!eventId && !leadsAllowed) || (eventId ? counts.created : counts.created + counts.repeats) === 0}
+                    disabled={
+                      needsMapping ||
+                      checking ||
+                      checkFailed ||
+                      (!eventId && !leadsAllowed) ||
+                      (eventId ? counts.created : counts.created + counts.repeats) === 0
+                    }
                     onClick={runImport}
                   >
                     {eventId ? `Register ${num(counts.created)} attendees` : `Import ${num(counts.created + counts.repeats)} rows`}
                   </Button>
+                  {checking && <span className="text-sm text-muted-foreground">Checking for people who are already leads…</span>}
+                  {!eventId && !sharesLeads && <span className="text-sm text-muted-foreground">New leads are assigned to you</span>}
                   {eventTitle && <span className="text-sm text-muted-foreground">{`For ${eventTitle}; they stay out of Leads`}</span>}
                   {!eventId && courseId && <span className="text-sm text-muted-foreground">{`Blank courses become ${names.course(courseId)}`}</span>}
                 </div>

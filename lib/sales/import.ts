@@ -338,6 +338,23 @@ export function prepareRows(
   })
 }
 
+/**
+ * Skips rows that belong to a lead the importer cannot see (a colleague's, another branch's, or
+ * nobody's yet). prepareRows only checks the importer's own data, and the database refuses a
+ * second lead with the same phone, which would stop the save partway through the sheet.
+ * `onFile` holds phones and lower-cased emails, as crm_leads_on_file returns them.
+ */
+export function markLeadsOnFile(rows: PreparedRow[], onFile: ReadonlySet<string>): PreparedRow[] {
+  return rows.map((r) =>
+    r.errors.length === 0 &&
+    r.repeatOfLine === null &&
+    !r.existingLeadId &&
+    ((r.phone !== null && onFile.has(r.phone)) || (r.email !== null && onFile.has(r.email)))
+      ? { ...r, errors: ['Already a lead you cannot open (ask an admin)'] }
+      : r,
+  )
+}
+
 function blank(line: number, defaults: Defaults, nowIso: string): PreparedRow {
   return {
     line,

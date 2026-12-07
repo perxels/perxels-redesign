@@ -71,6 +71,11 @@ interface Store {
   sendEventEmails: (input: SendRequest) => Promise<Result<{ sent: number; logged: boolean }>>
   /** Records a tap on a Call or WhatsApp link. Resolves when the database has it, or with the reason it does not. */
   recordContact: (channel: ContactChannel, target: { leadId: string } | { registrationId: string }) => Promise<Result>
+  /**
+   * Which of these phones and lower-cased emails already belong to a lead, including leads the
+   * viewer cannot see. Reveals nothing else about those leads. Read only, nothing joins the data.
+   */
+  leadsOnFile: (phones: string[], emails: string[]) => Promise<Result<Set<string>>>
 }
 
 const StoreContext = createContext<Store | null>(null)
@@ -398,6 +403,14 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
     [userId, replace],
   )
 
+  const leadsOnFile = useCallback(async (phones: string[], emails: string[]): Promise<Result<Set<string>>> => {
+    if (phones.length === 0 && emails.length === 0) return { ok: true, value: new Set() }
+    const { data: found, error } = await salesClient().rpc('crm_leads_on_file', { p_phones: phones, p_emails: emails })
+    if (error) return fail(codeFor(error))
+    if (!Array.isArray(found) || !found.every((v): v is string => typeof v === 'string')) return fail('load_failed')
+    return { ok: true, value: new Set(found) }
+  }, [])
+
   const dismissSaveError = useCallback(() => setSaveError(null), [])
 
   const ix = useMemo(() => buildIndex(data), [data])
@@ -421,8 +434,9 @@ export function SalesStoreProvider({ children }: { children: ReactNode }) {
       setAvatar,
       sendEventEmails,
       recordContact,
+      leadsOnFile,
     }),
-    [status, data, ix, session, saveError, dismissSaveError, refreshNow, run, whenSaved, signIn, signOut, createStaff, setStaffPassword, changePassword, setAvatar, sendEventEmails, recordContact],
+    [status, data, ix, session, saveError, dismissSaveError, refreshNow, run, whenSaved, signIn, signOut, createStaff, setStaffPassword, changePassword, setAvatar, sendEventEmails, recordContact, leadsOnFile],
   )
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>
 }

@@ -13,6 +13,7 @@ import {
   type LossReason,
   type Payment,
   type Registration,
+  type Role,
   type Source,
   type Stage,
   type Staff,
@@ -210,6 +211,9 @@ export function canSeeLead(viewer: Staff, lead: Lead): boolean {
   if (viewer.role === 'branch_manager') return lead.branchId === viewer.branchId
   return true
 }
+
+/** Whether canSeeLead lets this role see every lead, so the local data holds all of them. */
+export const seesEveryLead = (role: Role) => role !== 'sales' && role !== 'branch_manager'
 
 export interface Scope {
   /** Inclusive days, or null for all time. */
