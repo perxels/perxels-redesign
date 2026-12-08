@@ -260,22 +260,27 @@ export interface FunnelStep {
   ofTotal: number | null
   /** Share of the previous step that made it here. */
   fromPrevious: number | null
-  /** Leads that reached this step and went no further. */
-  stoppedHere: number
+  /**
+   * Active leads standing at this step now. Lost leads are left out: the count opens the
+   * active leads at the step, and a lost lead is not still anywhere.
+   */
+  stillHere: number
 }
 
 export function funnel(ix: Index, leads: Lead[]): FunnelStep[] {
   const counts = STAGES.map(() => 0)
+  const still = STAGES.map(() => 0)
   for (const lead of leads) {
     const at = stageIndex(ix.stageOf(lead))
     for (let i = 0; i <= at; i++) counts[i]++
+    if (!lead.loss) still[at]++
   }
   return STAGES.map((stage, i) => ({
     stage,
     reached: counts[i],
     ofTotal: ratio(counts[i], counts[0]),
     fromPrevious: i === 0 ? null : ratio(counts[i], counts[i - 1]),
-    stoppedHere: counts[i] - (counts[i + 1] ?? 0),
+    stillHere: still[i],
   }))
 }
 

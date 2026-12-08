@@ -5,7 +5,13 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import Link from 'next/link'
-import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,7 +36,15 @@ import { FIRST_CALL_HOURS, firstCallStatus } from '@/lib/sales/attention'
 import { type FunnelStep, type Scope } from '@/lib/sales/selectors'
 import { useSales } from '@/lib/sales/store'
 import { LABELS, STAGES, type Stage, type Temperature } from '@/lib/sales/types'
-import { ageShort, groupDigits, initials, monthLabel, monthShort, num, pct } from './format'
+import {
+  ageShort,
+  groupDigits,
+  initials,
+  monthLabel,
+  monthShort,
+  num,
+  pct,
+} from './format'
 import { PeriodFilter, usePeriod } from './period'
 import { useQueryState } from './use-query-state'
 
@@ -72,7 +86,10 @@ export function JourneyRail({
   if (size === 'sm') {
     return (
       // Wraps so a narrow card cell puts the step name under the dots instead of clipping it.
-      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1" title={label}>
+      <span
+        className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+        title={label}
+      >
         <span className="flex shrink-0 gap-0.5" aria-hidden="true">
           {STAGES.map((s, i) => (
             <span
@@ -137,10 +154,11 @@ export function FunnelLedger({
   hrefFor: (stage: Stage) => string
 }) {
   const top = steps[0]?.reached ?? 0
-  // The step that leaks most is the one worth a colour (loss red); the rest stay quiet so it stands out.
+  // The step where most leads are waiting is the one worth a colour (waiting amber); the rest
+  // stay quiet so it stands out.
   const worst = Math.max(
     0,
-    ...steps.filter((s) => s.stage !== 'enrolled').map((s) => s.stoppedHere),
+    ...steps.filter((s) => s.stage !== 'enrolled').map((s) => s.stillHere),
   )
   return (
     <table className="w-full border-collapse text-sm">
@@ -150,7 +168,7 @@ export function FunnelLedger({
       <thead>
         <tr className="text-left text-muted-foreground">
           <th scope="col" className="w-28 pb-3 font-normal">
-            Step
+            Stage
           </th>
           <th scope="col" className="w-2/5 pb-3 font-normal">
             <span className="sr-only">Share of leads</span>
@@ -158,20 +176,23 @@ export function FunnelLedger({
           <th scope="col" className="pb-3 text-right font-normal">
             Leads
           </th>
-          <th scope="col" className="w-20 pb-3 pl-4 text-right font-normal">
-            Share
+          <th
+            scope="col"
+            className="w-20 pb-3 pl-4 text-right font-normal whitespace-nowrap"
+          >
+            % of total
           </th>
           <th
             scope="col"
-            className="hidden w-32 pb-3 pl-4 text-right font-normal whitespace-nowrap md:table-cell"
+            className="hidden w-32 pb-3 pl-4 text-right font-normal md:table-cell"
           >
-            From last step
+            Came from stage above
           </th>
           <th
             scope="col"
-            className="hidden w-32 pb-3 pl-4 text-right font-normal whitespace-nowrap md:table-cell"
+            className="hidden w-32 pb-3 pl-4 text-right font-normal md:table-cell"
           >
-            Stopped here
+            Still at this stage
           </th>
         </tr>
       </thead>
@@ -211,22 +232,22 @@ export function FunnelLedger({
               {i === 0 ? '' : pct(s.fromPrevious)}
             </td>
             <td className="hidden py-3 text-right tabular-nums md:table-cell">
-              {s.stoppedHere > 0 && s.stage !== 'enrolled' ? (
+              {s.stillHere > 0 && s.stage !== 'enrolled' ? (
                 <Link
                   className={cn(
                     'inline-flex h-7 min-w-9 items-center justify-center rounded-md px-2 font-semibold transition-[color,background-color,transform] duration-(--dur-short) active:scale-95',
-                    s.stoppedHere === worst
-                      ? 'bg-destructive-soft text-destructive hover:bg-destructive hover:text-primary-foreground'
+                    s.stillHere === worst
+                      ? 'bg-warning-soft text-warning hover:bg-warning hover:text-primary-foreground'
                       : 'bg-muted hover:bg-brand hover:text-brand-foreground',
                   )}
                   title={
-                    s.stoppedHere === worst
-                      ? 'Most leads stop at this step'
+                    s.stillHere === worst
+                      ? 'Most leads are waiting at this stage'
                       : undefined
                   }
                   href={hrefFor(s.stage)}
                 >
-                  {num(s.stoppedHere)}
+                  {num(s.stillHere)}
                 </Link>
               ) : (
                 ''
@@ -251,13 +272,18 @@ const signedPct = new Intl.NumberFormat('en-NG', {
 const verdict = (change: number, goodWhen: 'up' | 'down' = 'up') =>
   change === 0 ? null : change > 0 === (goodWhen === 'up')
 
-/** A measured change, tinted by whether the direction is good news; zero reads neutral. */
+/**
+ * A measured change, tinted by whether the direction is good news; zero reads neutral. Shows
+ * the change as a signed percentage unless `text` words it instead ("3 fewer").
+ */
 export function DeltaPill({
   change,
   goodWhen = 'up',
+  text,
 }: {
   change: number
   goodWhen?: 'up' | 'down'
+  text?: string
 }) {
   const good = verdict(change, goodWhen)
   // The arrow follows the number, the colour follows the verdict: fewer losses is a green arrow down.
@@ -273,89 +299,7 @@ export function DeltaPill({
       )}
     >
       {Arrow && <Arrow className="-ml-0.5 size-3.5" aria-hidden="true" />}
-      {signedPct.format(change)}
-    </span>
-  )
-}
-
-/** What a measure means, not a hue: volume is brand, gains are success, losses are destructive. */
-const TINT = {
-  brand: 'text-brand',
-  success: 'text-success',
-  destructive: 'text-destructive',
-} as const
-
-/**
- * A small area line of a series, oldest first. Decorative: the figure it sits under says the
- * number, so the drawing is hidden from assistive tech.
- */
-export function Sparkline({
-  values,
-  tone = 'brand',
-  className,
-}: {
-  values: number[]
-  tone?: keyof typeof TINT
-  className?: string
-}) {
-  const id = useId()
-  if (values.length < 2) return null
-  const W = 120
-  const H = 32
-  const peak = Math.max(...values, 1)
-  const pts = values.map(
-    (v, i) =>
-      [(i / (values.length - 1)) * W, H - 3 - (v / peak) * (H - 6)] as const,
-  )
-  const line = pts
-    .map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
-    .join(' ')
-  const [lx, ly] = pts[pts.length - 1]
-  return (
-    <span
-      className={cn('relative block h-8 w-full', TINT[tone], className)}
-      aria-hidden="true"
-    >
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        className="size-full overflow-visible"
-      >
-        <defs>
-          <linearGradient id={`${id}f`} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" stopColor="currentColor" stopOpacity="0.22" />
-            <stop offset="1" stopColor="currentColor" stopOpacity="0" />
-          </linearGradient>
-          {/* Revealed by a growing clip, not a dash offset: dash lengths go wrong under a
-              non-scaling stroke, and the stroke must not stretch with the card. */}
-          <clipPath id={`${id}c`}>
-            <rect
-              x={-4}
-              y={-4}
-              width={W + 8}
-              height={H + 8}
-              className="sales-grow-x"
-            />
-          </clipPath>
-        </defs>
-        <g clipPath={`url(#${id}c)`}>
-          <path d={`${line} L${W},${H} L0,${H} Z`} fill={`url(#${id}f)`} />
-          <path
-            d={line}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.75}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
-        </g>
-      </svg>
-      {/* HTML, not an SVG circle: the drawing stretches to the card and would squash a circle. */}
-      <span
-        className="sales-pop absolute size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current ring-2 ring-card"
-        style={{ left: `${(lx / W) * 100}%`, top: `${(ly / H) * 100}%` }}
-      />
+      {text ?? signedPct.format(change)}
     </span>
   )
 }
@@ -365,14 +309,17 @@ export interface Figure {
   value: string
   note?: ReactNode
   icon?: LucideIcon
-  tone?: keyof typeof TINT
   /**
    * Change between two complete periods, as a ratio (0.12 = +12%), and the words naming them
-   * ("vs Oct", "Nov vs Oct"). null means the earlier period had nothing to compare against.
+   * ("vs Oct"). null means the earlier period had nothing to compare against. With `text` the
+   * pill shows those words ("3 fewer") instead, and only the sign of `change` is read.
    */
-  delta?: { change: number | null; label: string; goodWhen?: 'up' | 'down' }
-  /** The same measure over recent complete months, oldest first. */
-  trend?: number[]
+  delta?: {
+    change: number | null
+    label: string
+    goodWhen?: 'up' | 'down'
+    text?: string
+  }
   /** Paints the whole card when the figure is a problem to act on now, not a measure to read. */
   alarm?: 'critical' | 'warning' | null
 }
@@ -383,20 +330,14 @@ export function FigureRow({ figures }: { figures: Figure[] }) {
     // Columns follow the row's own width, not the screen's: the same row sits full-width on a
     // page and inside a padded Section, and at 320px two cards left labels ~27px wide.
     <div className="@container">
-    <dl className="grid grid-cols-1 gap-3 @min-[22rem]:grid-cols-2 md:gap-4 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
-      {figures.map((f, i) => {
-        // The line takes the delta's verdict, so a falling count of something good never draws green.
-        const good =
-          f.delta && f.delta.change !== null
-            ? verdict(f.delta.change, f.delta.goodWhen)
-            : null
-        const line = good === null ? f.tone : good ? 'success' : 'destructive'
-        return (
+      <dl className="grid grid-cols-1 gap-3 @min-[22rem]:grid-cols-2 md:gap-4 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none">
+        {figures.map((f, i) => (
           <div
             key={f.label}
             className={cn(
               'sales-rise flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-4 @min-[22rem]:last:odd:col-span-2 md:p-6 lg:last:odd:col-span-1',
-              f.alarm === 'critical' && 'border-destructive/40 bg-destructive-soft text-destructive',
+              f.alarm === 'critical' &&
+                'border-destructive/40 bg-destructive-soft text-destructive',
               f.alarm === 'warning' && 'border-warning/40 bg-warning-soft',
             )}
             style={{ '--i': i }}
@@ -404,7 +345,7 @@ export function FigureRow({ figures }: { figures: Figure[] }) {
             {/* The icon sits inside the dt: a dl's groups may hold only dt and dd. */}
             <dt className="flex items-start justify-between gap-3 text-sm font-medium">
               <span className="min-w-0 pt-1">{f.label}</span>
-              {/* Icons stay neutral; colour is kept for the delta and trend, where it carries a verdict. */}
+              {/* Icons stay neutral; colour is kept for the delta, where it carries a verdict. */}
               {f.icon && (
                 <span
                   className="grid size-9 shrink-0 place-items-center rounded-full border text-muted-foreground"
@@ -426,6 +367,7 @@ export function FigureRow({ figures }: { figures: Figure[] }) {
                 <DeltaPill
                   change={f.delta.change}
                   goodWhen={f.delta.goodWhen}
+                  text={f.delta.text}
                 />
                 <span>{f.delta.label}</span>
               </dd>
@@ -433,15 +375,9 @@ export function FigureRow({ figures }: { figures: Figure[] }) {
             {f.note && (
               <dd className="text-xs text-muted-foreground">{f.note}</dd>
             )}
-            {f.trend && f.trend.length > 1 && (
-              <dd className="mt-auto pt-2">
-                <Sparkline values={f.trend} tone={line} />
-              </dd>
-            )}
           </div>
-        )
-      })}
-    </dl>
+        ))}
+      </dl>
     </div>
   )
 }
@@ -509,16 +445,30 @@ export function TemperatureBadge({ t }: { t: Temperature | null }) {
  * How long a lead has waited for its first call. Amber while inside the first-call window
  * (waiting is the amber rule), red once it is past it.
  */
-export function FirstCallBadge({ createdAt, nowMs }: { createdAt: string; nowMs: number }) {
+export function FirstCallBadge({
+  createdAt,
+  nowMs,
+}: {
+  createdAt: string
+  nowMs: number
+}) {
   const { level, hours } = firstCallStatus(createdAt, nowMs)
   const text =
     level === 'late'
       ? `Not called for ${ageShort(hours)}`
       : level === 'soon'
-        ? `Call now, ${ageShort(Math.max(FIRST_CALL_HOURS - hours, 1))} left`
-        : `New, added ${ageShort(hours)} ago`
+      ? `Call now, ${ageShort(Math.max(FIRST_CALL_HOURS - hours, 1))} left`
+      : `New, added ${ageShort(hours)} ago`
   return (
-    <Badge variant="outline" className={cn(pill, level === 'late' ? 'bg-destructive-soft text-destructive' : 'bg-warning-soft text-warning')}>
+    <Badge
+      variant="outline"
+      className={cn(
+        pill,
+        level === 'late'
+          ? 'bg-destructive-soft text-destructive'
+          : 'bg-warning-soft text-warning',
+      )}
+    >
       {text}
     </Badge>
   )
@@ -892,13 +842,22 @@ export function FilterSelect({
  * Resets a list's filters. Brand-coloured and outlined so it stands out beside the filters it
  * clears, the way a narrowed filter does.
  */
-export function ClearFilters({ onClick, className }: { onClick: () => void; className?: string }) {
+export function ClearFilters({
+  onClick,
+  className,
+}: {
+  onClick: () => void
+  className?: string
+}) {
   return (
     <Button
       type="button"
       variant="outline"
       onClick={onClick}
-      className={cn('border-brand-tint bg-brand-soft text-brand hover:border-brand hover:bg-brand hover:text-brand-foreground', className)}
+      className={cn(
+        'border-brand-tint bg-brand-soft text-brand hover:border-brand hover:bg-brand hover:text-brand-foreground',
+        className,
+      )}
     >
       <XIcon data-icon="inline-start" aria-hidden="true" />
       Clear filters
@@ -936,9 +895,12 @@ export function MoneyInput({
         if (next !== raw) {
           // Put the caret back after the same number of digits; otherwise every added or
           // removed comma throws it to the end mid-edit.
-          const digits = raw.slice(0, e.target.selectionStart ?? raw.length).replace(/\D/g, '').length
+          const digits = raw
+            .slice(0, e.target.selectionStart ?? raw.length)
+            .replace(/\D/g, '').length
           let at = 0
-          for (let seen = 0; at < next.length && seen < digits; at++) if (/\d/.test(next[at])) seen++
+          for (let seen = 0; at < next.length && seen < digits; at++)
+            if (/\d/.test(next[at])) seen++
           pending.current = { el: e.target, at }
         }
         onValueChange(next)
@@ -1054,6 +1016,7 @@ export function useNames() {
     staff: (id: string | null) => find(data.staff, id) || 'Unassigned',
     campaign: (id: string | null) => find(data.campaigns, id) || 'No campaign',
     /** An answer's wording, or '' when there is none. */
-    answer: (id: string | null) => (id ? data.answerOptions.find((o) => o.id === id)?.label ?? '' : ''),
+    answer: (id: string | null) =>
+      id ? data.answerOptions.find((o) => o.id === id)?.label ?? '' : '',
   }
 }

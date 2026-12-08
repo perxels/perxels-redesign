@@ -237,6 +237,15 @@ describe('funnel and staff credit', () => {
     )
     assert.equal(steps[3].fromPrevious, 0.5)
   })
+  it('counts only active leads as still at a step', () => {
+    const d = data()
+    lead(d, '08030000001')
+    const b = lead(d, '08030000002')
+    assert.ok(markLost(d, ctx, b.id, 'affordability', '').ok)
+    const steps = funnel(buildIndex(d), d.leads)
+    assert.equal(steps[0].reached, 2, 'a lost lead still counts as having reached the step')
+    assert.equal(steps[0].stillHere, 1, 'but is not still there')
+  })
   it('credits one slot-fee conversion per lead, however many slot payments it has', () => {
     const d = data()
     const a = lead(d)

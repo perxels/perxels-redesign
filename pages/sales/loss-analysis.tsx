@@ -80,12 +80,11 @@ function Loss() {
             <FigureRow
               figures={[
                 // "Ever lost" counts the won-back too, so recovery reads as "30 of 50".
-                { label: 'Ever lost', value: num(v.lost.length + v.recovered.length), note: `${pct(ratio(v.lost.length + v.recovered.length, v.leads.length))} of leads`, tone: 'destructive' },
+                { label: 'Ever lost', value: num(v.lost.length + v.recovered.length), note: `${pct(ratio(v.lost.length + v.recovered.length, v.leads.length))} of leads` },
                 {
                   label: 'Won back',
                   value: `${num(v.recovered.length)} of ${num(v.lost.length + v.recovered.length)}`,
                   note: `${pct(ratio(v.recovered.length, v.lost.length + v.recovered.length), 0)} recovered; see the Won back tab`,
-                  tone: 'success',
                 },
                 { label: 'Still lost', value: num(v.lost.length), note: `${pct(ratio(v.lost.length, v.leads.length))} of leads` },
                 { label: 'Worth another call', value: num(v.opportunities.length), note: 'Still lost, for a reason that can change' },

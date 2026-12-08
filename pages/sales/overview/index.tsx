@@ -27,13 +27,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AppShell, signedIn } from '@/features/sales/Shell'
 import { LeadDialog } from '@/features/sales/dialogs'
-import {
-  money,
-  num,
-  pct,
-  thisMonth,
-  todayOn,
-} from '@/features/sales/format'
+import { money, num, pct, thisMonth, todayOn } from '@/features/sales/format'
 import {
   EmptyState,
   FigureRow,
@@ -45,7 +39,12 @@ import {
   useNames,
   useScope,
 } from '@/features/sales/parts'
-import { rangeLong, rangeShort, stepBack, usePeriod } from '@/features/sales/period'
+import {
+  rangeLong,
+  rangeShort,
+  stepBack,
+  usePeriod,
+} from '@/features/sales/period'
 import { useQueryState } from '@/features/sales/use-query-state'
 import { can, canSee } from '@/lib/sales/access'
 import {
@@ -124,9 +123,11 @@ function attention(ix: Index, viewer: Staff, scope: Scope): Note[] {
     now.r < before.r
   )
     notes.push({
-      text: `Slot-fee conversion is ${pct(now.r)} for ${rangeLong(
+      text: `${pct(now.r)} of leads from ${rangeLong(
         current,
-      )}, down from ${pct(before.r)} in ${rangeLong(prev)}.`,
+      )} paid the slot fee, down from ${pct(
+        before.r,
+      )} of leads from ${rangeLong(prev)}.`,
       icon: TrendingDownIcon,
       tone: 'destructive',
     })
@@ -222,28 +223,34 @@ function Overview() {
 
   const view = useMemo(() => {
     const leads = scopedLeads(ix, viewer, scope)
-    // Six periods ending at the chosen one, each the same length (calendar months for a month);
-    // with nothing chosen, six months ending at the last complete one, so the series never
-    // ends on a month still filling up.
-    const last = scope.period ?? monthRange(previousMonth(thisMonth()))
-    const periods = [last]
-    while (periods.length < 6) periods.unshift(stepBack(periods[0]))
-    const monthly = periods.map((r) =>
-      headline(ix, viewer, { ...scope, period: r }),
-    )
-    // Same rule as the attention notes: a period still in progress is never compared.
-    const compared = !scope.period || scope.period.to < todayOn()
+    // Only a finished period is compared, with the one just before it: a period still in
+    // progress has not had time to fill, and All time has nothing before it. Comparing the
+    // last two months under All time read as the page picking months on its own.
+    const prev =
+      scope.period && scope.period.to < todayOn()
+        ? stepBack(scope.period)
+        : null
+    // A chosen period charts the six months ending with it. All time charts every month since
+    // the first lead, so none of them is cut off: at least six bars, and at most the last 12
+    // so the month labels still fit.
+    const end = scope.period ? monthOf(scope.period.to) : thisMonth()
+    let months = 6
+    if (!scope.period && leads.length > 0) {
+      const first = leads.reduce(
+        (m, l) => (monthOf(l.enquiredAt) < m ? monthOf(l.enquiredAt) : m),
+        end,
+      )
+      const [fy, fm] = first.split('-').map(Number)
+      const [ey, em] = end.split('-').map(Number)
+      months = Math.min(Math.max((ey - fy) * 12 + (em - fm) + 1, 6), 12)
+    }
     return {
       leads,
       head: headline(ix, viewer, scope),
-      monthly,
-      deltaLabel: !compared
-        ? null
-        : scope.period
-        ? `vs ${rangeShort(periods[4])}`
-        : `${rangeShort(periods[5])} vs ${rangeShort(periods[4])}`,
+      before: prev ? headline(ix, viewer, { ...scope, period: prev }) : null,
+      prevName: prev ? rangeShort(prev) : null,
       steps: funnel(ix, leads),
-      trend: monthlyTrend(ix, viewer, scope, scope.period ? monthOf(scope.period.to) : thisMonth()),
+      trend: monthlyTrend(ix, viewer, scope, end, months),
       slot: {
         ...potentialVsActual(ix, reached(ix, leads, 'whatsapp'), 'slot'),
         count: reached(ix, leads, 'whatsapp').length,
@@ -262,19 +269,34 @@ function Overview() {
     }
   }, [ix, viewer, scope, compare])
 
+  // Worded in counts ("3 fewer than Oct (12)"), not a bare percentage: the colour says good or
+  // bad news, and the words say which way it went, so a green pill on Lost explains itself.
   const change = (
     pick: (h: Headline) => number,
-    goodWhen: 'up' | 'down' = 'up',
+    {
+      show = num,
+      goodWhen = 'up',
+      less = 'fewer',
+    }: {
+      show?: (n: number) => string
+      goodWhen?: 'up' | 'down'
+      less?: string
+    } = {},
   ) => {
-    if (!view.deltaLabel) return undefined
-    const [before, now] = view.monthly.slice(-2).map(pick)
+    if (!view.before || !view.prevName) return undefined
+    const now = pick(view.head)
+    const before = pick(view.before)
+    const diff = now - before
     return {
-      change: before > 0 ? (now - before) / before : null,
-      label: view.deltaLabel,
+      change: diff,
+      text:
+        diff === 0
+          ? 'Same'
+          : `${show(Math.abs(diff))} ${diff > 0 ? 'more' : less}`,
+      label: `${diff === 0 ? 'as' : 'than'} ${view.prevName} (${show(before)})`,
       goodWhen,
     }
   }
-  const trend = (pick: (h: Headline) => number) => view.monthly.map(pick)
   const trendEnquiries = view.trend.reduce((n, p) => n + p.enquiries, 0)
   const trendPaid = view.trend.reduce((n, p) => n + p.slotFees, 0)
 
@@ -296,7 +318,7 @@ function Overview() {
       description={
         viewer.role === 'sales'
           ? 'Your leads, from first contact to enrolment.'
-          : 'Monitor enquiries, follow-ups, payments and student enrolments across all Perxels branches.'
+          : 'Monitor leads, follow-ups, payments and enrolments across all Perxels branches.'
       }
       toolbar={hasAny ? <ScopeBar /> : undefined}
     >
@@ -310,9 +332,7 @@ function Overview() {
                 label: `Leads, ${period}`,
                 value: num(view.head.enquiries),
                 icon: InboxIcon,
-                tone: 'brand',
                 delta: change((h) => h.enquiries),
-                trend: trend((h) => h.enquiries),
               },
               {
                 label: 'Enrolled',
@@ -321,21 +341,17 @@ function Overview() {
                   ratio(view.head.enrolled, view.head.enquiries),
                 )} of leads`,
                 icon: GraduationCapIcon,
-                tone: 'success',
                 delta: change((h) => h.enrolled),
-                trend: trend((h) => h.enrolled),
               },
               {
                 label: 'Money received',
                 value: money(view.head.revenue),
-                note: 'Verified slot and school fees paid in the period',
+                note: 'Slot and school fees confirmed as paid',
                 icon: BanknoteIcon,
-                tone: 'success',
-                delta: change((h) => h.revenue),
-                trend: trend((h) => h.revenue),
+                delta: change((h) => h.revenue, { show: money, less: 'less' }),
               },
               {
-                label: 'Still lost',
+                label: 'Lost',
                 value: num(view.head.lost),
                 note: (
                   <Link
@@ -346,28 +362,27 @@ function Overview() {
                   </Link>
                 ),
                 icon: UserRoundMinusIcon,
-                tone: 'destructive',
-                delta: change((h) => h.lost, 'down'),
-                trend: trend((h) => h.lost),
+                delta: change((h) => h.lost, { goodWhen: 'down' }),
               },
               {
                 label: 'Recovered',
                 value: num(view.head.recovered),
-                note: `${num(view.head.recovered)} of ${num(
-                  view.head.lost + view.head.recovered,
-                )} ever lost, won back`,
+                note:
+                  view.head.lost + view.head.recovered === 0
+                    ? 'No leads lost'
+                    : `${num(view.head.recovered)} of the ${num(
+                        view.head.lost + view.head.recovered,
+                      )} leads we lost came back`,
                 icon: UndoDotIcon,
-                tone: 'success',
                 delta: change((h) => h.recovered),
-                trend: trend((h) => h.recovered),
               },
             ]}
           />
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <Section
-              title="The admissions journey"
-              description="How far this period's leads have come. Stopped here opens those leads."
+              title="Enrolment journey"
+              description="From new lead to enrolled student"
             >
               <FunnelLedger
                 steps={view.steps}
@@ -420,8 +435,8 @@ function Overview() {
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <Section
-              title="Six months of leads"
-              description="Leads by the month they enquired, beside the month they paid the slot fee."
+              title="Leads by month"
+              description="New leads each month, and how many people paid the slot fee that month."
             >
               <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span className="text-2xl font-semibold tracking-tight tabular-nums">
@@ -434,8 +449,8 @@ function Overview() {
               <MonthColumns points={view.trend} />
             </Section>
             <Section
-              title="Potential against paid"
-              description="What the leads would bring if they all paid, against money received. Lost leads stay in."
+              title="Expected vs received"
+              description="What the leads would bring if they all paid, against money received. Includes leads who later dropped out."
             >
               <dl className="grid gap-8">
                 {(
@@ -447,7 +462,9 @@ function Overview() {
                     ],
                     [
                       'School fees',
-                      `${num(view.school.count)} slot fee payers, less their slot fee`,
+                      `School fee still owed by the ${num(
+                        view.school.count,
+                      )} people who paid the slot fee`,
                       view.school,
                     ],
                   ] as const
@@ -480,9 +497,11 @@ function Overview() {
                     <dd className="grid grid-cols-3 gap-4 tabular-nums">
                       <span className="flex flex-col">
                         <span className="text-sm text-muted-foreground">
-                          Potential
+                          If everyone pays
                         </span>
-                        <span className="font-medium">{money(v.potential)}</span>
+                        <span className="font-medium">
+                          {money(v.potential)}
+                        </span>
                       </span>
                       <span className="flex flex-col">
                         <span className="text-sm text-muted-foreground">
@@ -492,7 +511,7 @@ function Overview() {
                       </span>
                       <span className="flex flex-col">
                         <span className="text-sm text-muted-foreground">
-                          Uncollected
+                          Still to collect
                         </span>
                         <span className="text-lg font-semibold tracking-tight">
                           {money(Math.max(v.potential - v.actual, 0))}
@@ -501,7 +520,8 @@ function Overview() {
                     </dd>
                     {v.unpriced > 0 && (
                       <dd className="text-sm text-muted-foreground">
-                        {num(v.unpriced)} leads without a course fee are left out.
+                        {num(v.unpriced)} leads have no course fee set, so they
+                        aren&apos;t counted.
                       </dd>
                     )}
                   </div>
@@ -536,10 +556,10 @@ function Overview() {
                     {compare === 'course' ? 'Course' : 'Branch'}
                   </TableHead>
                   <TableHead className="text-right">Leads</TableHead>
-                  <TableHead className="text-right">Slot fee</TableHead>
-                  <TableHead className="text-right">School fee</TableHead>
-                  <TableHead className="text-right">Conversion</TableHead>
-                  <TableHead className="text-right">Revenue</TableHead>
+                  <TableHead className="text-right">Paid slot fee</TableHead>
+                  <TableHead className="text-right">Paid school fee</TableHead>
+                  <TableHead className="text-right">Paid slot fee %</TableHead>
+                  <TableHead className="text-right">Money received</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

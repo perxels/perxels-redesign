@@ -3,7 +3,12 @@
 // All money is whole naira. All timestamps are ISO strings; `*On` fields are
 // calendar dates (yyyy-mm-dd) with no time component.
 
-export type Role = 'admin' | 'marketing' | 'sales' | 'branch_manager' | 'finance'
+export type Role =
+  | 'admin'
+  | 'marketing'
+  | 'sales'
+  | 'branch_manager'
+  | 'finance'
 
 export interface Staff {
   id: string
@@ -93,7 +98,13 @@ export type Temperature = 'hot' | 'warm' | 'cold'
  * Where a lead stood after a conversation, from the old "Lead Status Update". No longer asked or
  * written (the objection answer replaced it); older leads keep theirs in the column and history.
  */
-export const LEAD_STATUSES = ['interested', 'considering', 'waiting_payment', 'not_ready', 'next_batch'] as const
+export const LEAD_STATUSES = [
+  'interested',
+  'considering',
+  'waiting_payment',
+  'not_ready',
+  'next_batch',
+] as const
 export type LeadStatus = (typeof LEAD_STATUSES)[number]
 
 // The qualifying questions on Perxels' enquiry form (the 2026 admission sheet). Each answer
@@ -325,7 +336,10 @@ export interface AttendeeLead {
 }
 
 /** A verified payment by an AttendeeLead (crm_attendee_payments). Read-only. */
-export type AttendeePayment = Pick<Payment, 'id' | 'leadId' | 'kind' | 'amount' | 'paidOn'>
+export type AttendeePayment = Pick<
+  Payment,
+  'id' | 'leadId' | 'kind' | 'amount' | 'paidOn'
+>
 
 /** A reusable masterclass or webinar email; `{{placeholders}}` are filled per person (lib/sales/email.ts). */
 export interface EmailTemplate {
@@ -486,9 +500,9 @@ export const LABELS = {
   stage: {
     enquiry: 'New lead',
     contacted: 'Contacted',
-    whatsapp: 'WhatsApp',
-    slot_fee: 'Slot fee',
-    school_fee: 'School fee',
+    whatsapp: 'WhatsApp Group',
+    slot_fee: 'Slot fee paid',
+    school_fee: 'School fee paid',
     enrolled: 'Enrolled',
   } satisfies Record<Stage, string>,
   source: {
