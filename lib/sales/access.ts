@@ -23,6 +23,7 @@ export type Capability =
   | 'record_payment'
   | 'cancel_payment'
   | 'manage_marketing'
+  | 'change_campaign'
   | 'manage_events'
   | 'manage_attendees'
   | 'send_event_emails'
@@ -47,6 +48,7 @@ const CAPABILITIES: Record<Role, readonly Capability[]> = {
     'record_payment',
     'cancel_payment',
     'manage_marketing',
+    'change_campaign',
     'manage_events',
     'manage_attendees',
     'send_event_emails',
@@ -65,6 +67,8 @@ const CAPABILITIES: Record<Role, readonly Capability[]> = {
   // every lead they bring in is theirs (addLead), as the database insists.
   sales: ['import_leads', 'record_payment', 'manage_groups', 'manage_attendees', 'send_event_emails'],
   branch_manager: ['import_leads', 'assign_leads', 'record_payment', 'manage_events', 'manage_attendees', 'manage_groups'],
+  // Marketers are paid on the leads credited to their campaigns, so moving a lead between
+  // campaigns afterwards is admin-only (change_campaign); the database allows only admins too.
   marketing: ['import_leads', 'manage_marketing', 'manage_events', 'manage_attendees'],
   // Cancelling a payment takes money out of the figures, so it is kept to the two roles that
   // answer for them; the database allows the same two.

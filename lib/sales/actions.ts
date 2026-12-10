@@ -247,6 +247,26 @@ export function assignLead(d: CrmData, ctx: Ctx, leadId: string, staffId: string
   return ok(undefined)
 }
 
+/**
+ * Corrects the campaign a lead is credited to (say, one picked wrongly or forgotten at import).
+ * Marketers are paid on these counts, so the change is admin-only and lands in both the lead's
+ * history and the audit log with the old and new campaign.
+ */
+export function setLeadCampaign(d: CrmData, ctx: Ctx, leadId: string, campaignId: string | null): Result {
+  if (!guard(ctx, 'change_campaign')) return fail('forbidden')
+  const lead = visibleLead(d, ctx, leadId)
+  if (!lead) return fail('not_found')
+  const to = campaignId ? d.campaigns.find((c) => c.id === campaignId) : null
+  if (campaignId && !to) return fail('not_found')
+  if (lead.campaignId === campaignId) return ok(undefined)
+  const from = d.campaigns.find((c) => c.id === lead.campaignId)?.name ?? 'no campaign'
+  lead.campaignId = campaignId
+  const change = `${from} to ${to ? to.name : 'no campaign'}`
+  activity(d, ctx, leadId, 'campaign', `Campaign changed from ${change}`)
+  audit(d, ctx, 'lead', leadId, 'campaign', change)
+  return ok(undefined)
+}
+
 export function setStage(d: CrmData, ctx: Ctx, leadId: string, stage: ManualStage): Result {
   const lead = visibleLead(d, ctx, leadId)
   if (!lead) return fail('not_found')

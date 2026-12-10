@@ -19,6 +19,7 @@ import {
   saveClass,
   saveGroup,
   setAnswer,
+  setLeadCampaign,
   updateAttendee,
   updateLead,
   updateStaff,
@@ -35,6 +36,7 @@ import {
   deriveStage,
   lossBy,
   eventResults,
+  followUpOwners,
   funnel,
   isConnected,
   isUntouched,
@@ -1304,5 +1306,72 @@ describe('answers to the two questions', () => {
       [['objection-none', 1]],
     )
     assert.equal(b.unanswered, 1)
+  })
+})
+
+describe('correcting the campaign a lead is credited to', () => {
+  const campaigns = (d: CrmData) => {
+    d.campaigns.push(
+      { id: 'c-ig', name: 'Instagram December', platform: 'instagram', courseId: null, branchId: null, startsOn: '2026-12-01' },
+      { id: 'c-fb', name: 'Facebook December', platform: 'facebook', courseId: null, branchId: null, startsOn: '2026-12-01' },
+    )
+  }
+
+  it('lets an admin move a lead and leaves the change in its history and the audit log', () => {
+    const d = data()
+    campaigns(d)
+    const l = lead(d)
+    assert.ok(setLeadCampaign(d, ctx, l.id, 'c-ig').ok)
+    assert.ok(setLeadCampaign(d, ctx, l.id, 'c-fb').ok)
+    assert.equal(l.campaignId, 'c-fb')
+    assert.deepEqual(
+      d.activities.filter((a) => a.kind === 'campaign').map((a) => a.text),
+      ['Campaign changed from no campaign to Instagram December', 'Campaign changed from Instagram December to Facebook December'],
+    )
+    assert.deepEqual(
+      d.audit.filter((a) => a.action === 'campaign').map((a) => [a.entityId, a.by, a.detail]),
+      [
+        [l.id, 'a', 'Instagram December to Facebook December'],
+        [l.id, 'a', 'no campaign to Instagram December'],
+      ],
+    )
+  })
+
+  it('refuses everyone but admins, since marketers are paid on these counts', () => {
+    const d = data()
+    campaigns(d)
+    const l = lead(d)
+    const marketer = { ...admin, id: 'm', role: 'marketing' as const }
+    for (const actor of [marketer, seller, { ...admin, id: 'b', role: 'branch_manager' as const, branchId: 'yaba' }, { ...admin, id: 'f', role: 'finance' as const }]) {
+      const r = setLeadCampaign(d, { ...ctx, actor }, l.id, 'c-ig')
+      assert.ok(!r.ok && r.code === 'forbidden', actor.role)
+    }
+    assert.equal(l.campaignId, null)
+    assert.equal(d.audit.length, 0)
+  })
+
+  it('refuses a campaign that does not exist and records nothing when nothing changes', () => {
+    const d = data()
+    campaigns(d)
+    const l = lead(d)
+    const r = setLeadCampaign(d, ctx, l.id, 'c-gone')
+    assert.ok(!r.ok && r.code === 'not_found')
+    assert.ok(setLeadCampaign(d, ctx, l.id, null).ok)
+    assert.equal(d.activities.filter((a) => a.kind === 'campaign').length, 0)
+    assert.equal(d.audit.length, 0)
+  })
+})
+
+describe('who the follow-ups can be narrowed to', () => {
+  it('lists an admin who owns follow-ups beside the telemarketers', () => {
+    const d = data()
+    d.staff.push({ ...admin, id: 'a2', name: 'Other admin', email: 'a2@example.com' })
+    const l = lead(d)
+    d.followUps.push({ id: 'f', leadId: l.id, assignedTo: 'a', dueOn: '2026-11-21', dueTime: '10:00', note: '', doneAt: null, createdBy: 'a', createdAt: '' })
+    assert.deepEqual(
+      followUpOwners(buildIndex(d), admin).map((s) => s.id),
+      ['a', 's'],
+      'the seller is listed with no follow-ups of their own; the admin without any is not',
+    )
   })
 })

@@ -49,6 +49,7 @@ function LeadsPage() {
   const [source] = useQueryState('source', 'all')
   const [branch] = useQueryState('branch', 'all')
   const [course] = useQueryState('course', 'all')
+  const [campaign] = useQueryState('campaign', 'all')
   const added = usePeriod('added')
   // Strings, so the list below recomputes only when the dates change, not on every render.
   const addedFrom = added.range?.from ?? null
@@ -78,6 +79,8 @@ function LeadsPage() {
         if (source !== 'all' && l.source !== source) return false
         if (branch !== 'all' && l.branchId !== branch) return false
         if (course !== 'all' && l.courseId !== course) return false
+        if (campaign === 'none' && l.campaignId) return false
+        if (campaign !== 'all' && campaign !== 'none' && l.campaignId !== campaign) return false
         if (!needle) return true
         return (
           l.name.toLowerCase().includes(needle) ||
@@ -89,12 +92,12 @@ function LeadsPage() {
     if (status === 'new') return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     if (addedFrom) return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     return out.sort((a, b) => b.enquiredAt.localeCompare(a.enquiredAt))
-  }, [visible, q, status, stage, temp, owner, source, branch, course, addedFrom, addedTo, ix])
+  }, [visible, q, status, stage, temp, owner, source, branch, course, campaign, addedFrom, addedTo, ix])
 
   const pages = Math.max(1, Math.ceil(rows.length / PAGE))
   const page = Math.min(Math.max(1, Number(pageParam) || 1), pages)
   const shown = rows.slice((page - 1) * PAGE, page * PAGE)
-  const filtered = q || [stage, temp, owner, source, branch, course, added.key].some((v) => v !== 'all') || status !== 'all'
+  const filtered = q || [stage, temp, owner, source, branch, course, campaign, added.key].some((v) => v !== 'all') || status !== 'all'
   const sellers = data.staff.filter((s) => s.role === 'sales')
 
   const clearFilters = () => {
@@ -142,6 +145,9 @@ function LeadsPage() {
               <FilterSelect label="Branch" param="branch" allLabel="All branches" options={data.branches.map((b) => ({ value: b.id, label: b.name }))} />
             )}
             <FilterSelect label="Source" param="source" allLabel="Any source" options={SOURCES.map((s) => ({ value: s, label: LABELS.source[s] }))} />
+            {data.campaigns.length > 0 && (
+              <FilterSelect label="Campaign" param="campaign" allLabel="Any campaign" options={[{ value: 'none', label: 'No campaign' }, ...data.campaigns.map((c) => ({ value: c.id, label: c.name }))]} />
+            )}
             {filtered && <ClearFilters onClick={clearFilters} />}
           </div>
         )}

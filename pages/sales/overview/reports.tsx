@@ -1,4 +1,5 @@
 import { DownloadIcon } from 'lucide-react'
+import Link from 'next/link'
 import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -7,6 +8,7 @@ import { AppShell, signedIn } from '@/features/sales/Shell'
 import { money, monthLabel, num, pct, thisMonth } from '@/features/sales/format'
 import { BarList, EmptyState, MonthColumns, ScopeBar, Section, useNames, useScope } from '@/features/sales/parts'
 import { useQueryState } from '@/features/sales/use-query-state'
+import { canSee } from '@/lib/sales/access'
 import {
   answerBreakdown,
   monthOf,
@@ -97,6 +99,17 @@ function Reports() {
         return r.key ? names.campaign(r.key) : 'No campaign'
     }
   }
+  // A campaign row opens the people behind it. Branch and course carry over; the period does
+  // not, since Leads filters on the day a lead was added and Reports on the day they enquired.
+  const rowName = (r: ReportRow) => {
+    if (dim !== 'campaign' || !canSee(viewer.role, 'leads')) return label(r)
+    const query = { campaign: r.key || 'none', ...(scope.branchId ? { branch: scope.branchId } : {}), ...(scope.courseId ? { course: scope.courseId } : {}) }
+    return (
+      <Link className="underline-offset-4 hover:underline" href={{ pathname: '/sales/leads', query }}>
+        {label(r)}
+      </Link>
+    )
+  }
   const paying = (r: ReportRow) => r.slotFees
   const perPaying = (r: ReportRow) => (r.spend === null || paying(r) === 0 ? 'n/a' : money(Math.round(r.spend / paying(r))))
   const total: ReportRow = {
@@ -175,7 +188,9 @@ function Reports() {
             <TableBody>
               {rows.map((r) => (
                 <TableRow key={r.key || 'none'}>
-                  <TableCell className="sticky left-0 z-1 bg-background font-medium">{label(r)}</TableCell>
+                  <TableCell className="sticky left-0 z-1 bg-background font-medium">
+                    {rowName(r)}
+                  </TableCell>
                   <TableCell className="text-right tabular-nums">{num(r.enquiries)}</TableCell>
                   <TableCell className="text-right tabular-nums">{num(r.slotFees)}</TableCell>
                   <TableCell className="text-right tabular-nums">{pct(ratio(r.slotFees, r.enquiries))}</TableCell>

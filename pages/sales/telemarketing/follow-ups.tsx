@@ -11,7 +11,7 @@ import { EmptyState, FilterSelect, TemperatureBadge, useNames } from '@/features
 import { ReminderSwitch } from '@/features/sales/reminders'
 import { useQueryState } from '@/features/sales/use-query-state'
 import { byDue } from '@/lib/sales/reminders'
-import { followUpView, visibleFollowUps, type FollowUpView } from '@/lib/sales/selectors'
+import { followUpOwners, followUpView, visibleFollowUps, type FollowUpView } from '@/lib/sales/selectors'
 import { useSales, useViewer } from '@/lib/sales/store'
 import type { FollowUp } from '@/lib/sales/types'
 
@@ -23,7 +23,7 @@ const VIEWS: { value: FollowUpView; label: string; empty: string }[] = [
 ]
 
 function FollowUps() {
-  const { ix, data } = useSales()
+  const { ix } = useSales()
   const viewer = useViewer()
   const names = useNames()
   const [view, setView] = useQueryState('view', 'today')
@@ -43,6 +43,7 @@ function FollowUps() {
   const rows = all
     .filter((f) => followUpView(f, today) === view)
     .sort((a, b) => (view === 'completed' ? (b.doneAt ?? '').localeCompare(a.doneAt ?? '') : byDue(a, b)))
+  const owners = useMemo(() => followUpOwners(ix, viewer), [ix, viewer])
   const current = VIEWS.find((v) => v.value === view) ?? VIEWS[0]
   const callingLead = calling ? ix.leadById.get(calling.leadId) : undefined
 
@@ -65,7 +66,7 @@ function FollowUps() {
               label="Telemarketer"
               param="owner"
               allLabel="Everyone"
-              options={data.staff.filter((s) => s.role === 'sales').map((s) => ({ value: s.id, label: s.name }))}
+              options={owners.map((s) => ({ value: s.id, label: s.name }))}
             />
           )}
           <ReminderSwitch />

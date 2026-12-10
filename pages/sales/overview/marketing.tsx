@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -180,7 +181,20 @@ function ExpenseDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
-function SpendTable({ rows, label, nameOf, assisted }: { rows: SpendRow[]; label: string; nameOf: (key: string) => string; assisted?: boolean }) {
+function SpendTable({
+  rows,
+  label,
+  nameOf,
+  hrefOf,
+  assisted,
+}: {
+  rows: SpendRow[]
+  label: string
+  nameOf: (key: string) => string
+  /** Where a row's name leads, when there is a list of the people behind its numbers. */
+  hrefOf?: (key: string) => string
+  assisted?: boolean
+}) {
   const cost = (spend: number, n: number) => (n === 0 ? 'n/a' : money(Math.round(spend / n)))
   return (
     <Table>
@@ -199,7 +213,15 @@ function SpendTable({ rows, label, nameOf, assisted }: { rows: SpendRow[]; label
       <TableBody>
         {rows.map((r) => (
           <TableRow key={r.key}>
-            <TableCell className="sticky left-0 z-1 bg-background font-medium">{nameOf(r.key)}</TableCell>
+            <TableCell className="sticky left-0 z-1 bg-background font-medium">
+              {hrefOf ? (
+                <Link className="underline-offset-4 hover:underline" href={hrefOf(r.key)}>
+                  {nameOf(r.key)}
+                </Link>
+              ) : (
+                nameOf(r.key)
+              )}
+            </TableCell>
             <TableCell className="text-right tabular-nums">{money(r.spend)}</TableCell>
             <TableCell className="text-right tabular-nums">{num(r.leads)}</TableCell>
             <TableCell className="text-right tabular-nums">{cost(r.spend, r.leads)}</TableCell>
@@ -272,7 +294,13 @@ function Marketing() {
           {tab === 'campaigns' && (
             <>
               <p className="text-sm text-muted-foreground">A lead belongs to the campaign it first came from. Assisted counts leads another campaign brought back.</p>
-              <SpendTable rows={perf} label="Campaign" nameOf={(k) => names.campaign(k)} assisted />
+              <SpendTable
+                rows={perf}
+                label="Campaign"
+                nameOf={(k) => names.campaign(k)}
+                hrefOf={(k) => `/sales/leads?campaign=${encodeURIComponent(k)}`}
+                assisted
+              />
             </>
           )}
           {tab === 'platforms' && <SpendTable rows={platforms} label="Platform" nameOf={(k) => LABELS.source[k as Source] ?? k} />}

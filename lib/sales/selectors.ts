@@ -381,6 +381,16 @@ export function visibleFollowUps(ix: Index, viewer: Staff): FollowUp[] {
   })
 }
 
+/**
+ * Whom the follow-ups can be narrowed to: every telemarketer, plus anyone else (an admin
+ * working leads themselves) who owns a follow-up the viewer can see. Without the second group,
+ * their follow-ups are listed under "Everyone" but can never be picked out.
+ */
+export function followUpOwners(ix: Index, viewer: Staff): Staff[] {
+  const owners = new Set(visibleFollowUps(ix, viewer).map((f) => f.assignedTo))
+  return ix.data.staff.filter((s) => s.role === 'sales' || owners.has(s.id))
+}
+
 /** The open follow-up a lead is waiting on, earliest first. */
 export function nextFollowUp(ix: Index, leadId: string): FollowUp | null {
   let best: FollowUp | null = null

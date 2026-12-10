@@ -166,8 +166,9 @@ export interface Lead {
   branchId: string | null
   /** One of `branchId`'s classes, or null until agreed; cleared whenever the branch changes. */
   classId: string | null
-  /** The original source and campaign never change after creation. */
+  /** The original source never changes after creation. */
   source: Source
+  /** Set at creation; only an admin corrects it afterwards (setLeadCampaign), and each change is logged. */
   campaignId: string | null
   touchpoints: Touchpoint[]
   assignedTo: string | null
@@ -399,6 +400,7 @@ export type ActivityKind =
   | 'touchpoint'
   | 'group'
   | 'status'
+  | 'campaign'
 
 export interface Activity {
   id: string

@@ -29,6 +29,7 @@ import {
   markLost,
   isPlaceholderReference,
   recordPayment,
+  setLeadCampaign,
   updateLead,
   type PaymentInput,
   type Result,
@@ -465,6 +466,7 @@ export function LeadDialog({
   const [occupation, setOccupation] = useState(lead?.occupation ?? '')
   const [result, setResult] = useState<Result<unknown> | null>(null)
   const [touched, setTouched] = useState(false)
+  const campaignEditable = !!lead && can(viewer.role, 'change_campaign')
 
   // Caught while typing, so nobody fills the whole form for a person who is already on file.
   const samePhone = lead ? null : findExistingLead(data, phone, null)
@@ -475,7 +477,9 @@ export function LeadDialog({
     if (already) return
     if (!name.trim() || (!lead && (!phone.trim() || !source))) return
     if (lead) {
-      const r = run((d, ctx) => updateLead(d, ctx, lead.id, {
+      // One run, so a refused campaign change leaves the other edits unsaved too, not half-applied.
+      const r = run((d, ctx) => {
+        const edited = updateLead(d, ctx, lead.id, {
           name,
           email: email.trim() || null,
           courseId,
@@ -486,7 +490,9 @@ export function LeadDialog({
           affordability,
           paymentPlan,
           occupation: occupation.trim() || null,
-        }),)
+        })
+        return edited.ok && campaignEditable && campaignId !== lead.campaignId ? setLeadCampaign(d, ctx, lead.id, campaignId) : edited
+      })
       setResult(r)
       if (!r.ok) return
       onOpenChange(false)
@@ -527,7 +533,13 @@ export function LeadDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={lead ? `Edit ${lead.name}` : 'Add a lead'}
-      description={lead ? 'The original source and campaign stay as they were recorded.' : 'One person, one profile. A number already on file opens that profile instead.'}
+      description={
+        !lead
+          ? 'One person, one profile. A number already on file opens that profile instead.'
+          : campaignEditable
+            ? 'The original source stays as it was recorded. A campaign change is kept in the lead’s history and the change log.'
+            : 'The original source and campaign stay as they were recorded.'
+      }
       onSubmit={save}
       submitLabel={lead ? 'Save changes' : 'Add the lead'}
       wide
@@ -588,7 +600,7 @@ export function LeadDialog({
               <Choice id="lead-source" label="Where did they find us?" value={source} onChange={setSource} noneLabel="Choose a source" options={opts(SOURCES, LABELS.source)} />
             </Field>
           )}
-          {!lead && data.campaigns.length > 0 && (
+          {(!lead || campaignEditable) && data.campaigns.length > 0 && (
             <Choice id="lead-campaign" label="Campaign (optional)" value={campaignId} onChange={setCampaignId} noneLabel="No campaign" options={data.campaigns.map((c) => ({ value: c.id, label: c.name }))} />
           )}
           {!lead && can(viewer.role, 'assign_leads') && (
